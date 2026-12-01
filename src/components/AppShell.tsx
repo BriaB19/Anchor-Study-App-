@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { Link, useLocation, useNavigate } from "@tanstack/react-router";
-import { Anchor, BookOpen, ClipboardCheck, LayoutDashboard, LogIn, LogOut } from "lucide-react";
+import { Anchor, BookOpen, ClipboardCheck, GraduationCap, LayoutDashboard, LogIn, LogOut } from "lucide-react";
 import { useStudy } from "@/lib/study-store";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -12,6 +12,7 @@ export function AppShell({ children }: { children: ReactNode }) {
 
   const defaultCourseId = data.courses[0]?.id ?? "none";
   const isDashboard = location.pathname === "/dashboard";
+  const isCourses = location.pathname === "/courses";
   const isWorkspace = location.pathname.startsWith("/workspace");
   const isPreflight = location.pathname === "/preflight";
 
@@ -49,6 +50,18 @@ export function AppShell({ children }: { children: ReactNode }) {
               >
                 <LayoutDashboard className="size-4" />
                 Dashboard
+              </Link>
+              <Link
+                to="/courses"
+                className={cn(
+                  "inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium transition-colors",
+                  isCourses
+                    ? "bg-accent text-accent-foreground"
+                    : "text-muted-foreground hover:bg-muted hover:text-foreground",
+                )}
+              >
+                <GraduationCap className="size-4" />
+                Courses
               </Link>
               <Link
                 to="/workspace/$courseId"
@@ -106,7 +119,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         </div>
 
         <nav
-          className="grid grid-cols-3 border-t border-border/70 bg-card/90 md:hidden"
+          className="grid grid-cols-4 border-t border-border/70 bg-card/90 md:hidden"
           aria-label="Mobile navigation"
         >
           <Link
@@ -118,6 +131,16 @@ export function AppShell({ children }: { children: ReactNode }) {
           >
             <LayoutDashboard className="size-3.5" />
             Dashboard
+          </Link>
+          <Link
+            to="/courses"
+            className={cn(
+              "flex items-center justify-center gap-1.5 py-2.5 text-xs font-medium border-b-2 transition-colors",
+              isCourses ? "border-primary text-primary" : "border-transparent text-muted-foreground",
+            )}
+          >
+            <GraduationCap className="size-3.5" />
+            Courses
           </Link>
           <Link
             to="/workspace/$courseId"

@@ -33,9 +33,21 @@ export function MarkdownNotesEditor({
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const timerRef = useRef<number | null>(null);
   const lastSavedTopicRef = useRef(topicId);
+  const pendingSaveRef = useRef<{ topicId: string; markdown: string; save: (md: string) => Promise<void> } | null>(null);
+  const onSaveRef = useRef(onSave);
+  onSaveRef.current = onSave;
 
   useEffect(() => {
     if (lastSavedTopicRef.current !== topicId) {
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+      if (pendingSaveRef.current && pendingSaveRef.current.topicId === lastSavedTopicRef.current) {
+        const pending = pendingSaveRef.current;
+        pendingSaveRef.current = null;
+        void pending.save(pending.markdown);
+      }
       lastSavedTopicRef.current = topicId;
       setValue(initialValue);
       setSaveState("saved");
@@ -44,16 +56,27 @@ export function MarkdownNotesEditor({
 
   useEffect(() => {
     return () => {
-      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+      if (pendingSaveRef.current) {
+        const pending = pendingSaveRef.current;
+        pendingSaveRef.current = null;
+        void pending.save(pending.markdown);
+      }
     };
   }, []);
 
   function handleChange(next: string) {
     setValue(next);
     setSaveState("saving");
+    const saveFn = onSaveRef.current;
+    pendingSaveRef.current = { topicId, markdown: next, save: saveFn };
     if (timerRef.current !== null) window.clearTimeout(timerRef.current);
     timerRef.current = window.setTimeout(() => {
-      void onSave(next).finally(() => setSaveState("saved"));
+      pendingSaveRef.current = null;
+      void saveFn(next).finally(() => setSaveState("saved"));
     }, 450);
   }
 

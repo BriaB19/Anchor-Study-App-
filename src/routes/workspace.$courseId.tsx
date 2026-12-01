@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { ArrowLeft, BookOpen, FileEdit, FolderTree } from "lucide-react";
+import { ActiveRecallModal } from "@/components/ActiveRecallModal";
 import { AppShell } from "@/components/AppShell";
 import { AuthGate } from "@/components/AuthGate";
 import { MarkdownNotesEditor } from "@/components/MarkdownNotesEditor";
@@ -10,6 +11,7 @@ import { TopicSidebar } from "@/components/TopicSidebar";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useStudy } from "@/lib/study-store";
+import type { ExamTopic, Subtopic } from "@/lib/study-types";
 
 export const Route = createFileRoute("/workspace/$courseId")({
   validateSearch: (search: Record<string, unknown>): { topic: string | undefined } => ({
@@ -43,6 +45,11 @@ function WorkspacePage() {
   const [mobilePane, setMobilePane] = useState<"topics" | "notes">("notes");
   const [addTopicOpen, setAddTopicOpen] = useState(false);
   const [addCourseOpen, setAddCourseOpen] = useState(false);
+  const [recallTarget, setRecallTarget] = useState<{
+    topic: ExamTopic;
+    subtopic: Subtopic;
+    reason: "pomodoro" | "checkoff";
+  } | null>(null);
 
   const course = useMemo(
     () => data.courses.find((c) => c.id === courseId) ?? data.courses[0] ?? null,
@@ -50,7 +57,12 @@ function WorkspacePage() {
   );
 
   const courseTopics = useMemo(
-    () => (course ? data.topics.filter((t) => t.courseId === course.id) : []),
+    () =>
+      course
+        ? data.topics
+            .filter((t) => t.courseId === course.id)
+            .sort((a, b) => a.sortOrder - b.sortOrder)
+        : [],
     [data.topics, course],
   );
 
@@ -62,10 +74,11 @@ function WorkspacePage() {
     return courseTopics[0] ?? null;
   }, [courseTopics, topicParam]);
 
-  const activeSubtopicId = useMemo(() => {
-    if (!activeTopic) return null;
-    const topicSubs = data.subtopics.filter((s) => s.topicId === activeTopic.id);
-    return topicSubs.find((s) => !s.isCompleted)?.id ?? topicSubs[0]?.id ?? null;
+  const activeTopicSubtopics = useMemo(() => {
+    if (!activeTopic) return [];
+    return data.subtopics
+      .filter((s) => s.topicId === activeTopic.id)
+      .sort((a, b) => a.sortOrder - b.sortOrder);
   }, [activeTopic, data.subtopics]);
 
   const persistedSessionsCount = useMemo(
@@ -128,6 +141,13 @@ function WorkspacePage() {
     setMobilePane("notes");
   }
 
+  function handleFocusComplete(subtopicId: string | null) {
+    if (!subtopicId || !activeTopic) return;
+    const target = data.subtopics.find((s) => s.id === subtopicId);
+    if (!target) return;
+    setRecallTarget({ topic: activeTopic, subtopic: target, reason: "pomodoro" });
+  }
+
   return (
     <AppShell>
       <div className="mx-auto flex h-[calc(100vh-3.5rem)] max-w-7xl flex-col px-0 md:px-6 md:py-4">
@@ -161,14 +181,18 @@ function WorkspacePage() {
               activeTopicId={activeTopic?.id ?? ""}
               onSelectTopic={handleSelectTopic}
               onAddTopicOpen={() => setAddTopicOpen(true)}
+              onRequestActiveRecall={(topic, subtopic) =>
+                setRecallTarget({ topic, subtopic, reason: "checkoff" })
+              }
             />
           </div>
 
           <section className={mobilePane === "notes" ? "flex min-h-0 flex-col bg-card" : "hidden min-h-0 flex-col bg-card md:flex"}>
             <PomodoroBar
               topicTitle={activeTopic?.title ?? course.title}
-              activeSubtopicId={activeSubtopicId}
+              subtopics={activeTopicSubtopics}
               persistedCount={persistedSessionsCount}
+              onFocusComplete={handleFocusComplete}
             />
 
             {activeTopic ? (
@@ -208,6 +232,16 @@ function WorkspacePage() {
         onOpenChange={setAddTopicOpen}
         courseId={course.id}
         onCreated={(id) => handleSelectTopic(id)}
+      />
+      <ActiveRecallModal
+        open={recallTarget !== null}
+        onOpenChange={(isOpen) => {
+          if (!isOpen) setRecallTarget(null);
+        }}
+        courseTitle={`${course.code} ${course.title}`}
+        topic={recallTarget?.topic ?? null}
+        subtopic={recallTarget?.subtopic ?? null}
+        triggerReason={recallTarget?.reason ?? "checkoff"}
       />
     </AppShell>
   );

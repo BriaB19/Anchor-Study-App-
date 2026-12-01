@@ -27,6 +27,7 @@ import { Input } from "@/components/ui/input";
 import {
   formatCountdown,
   formatLocalDueDate,
+  formatShortDayLabel,
   getUrgencyLevel,
   sortDeadlinesByUrgency,
   type UrgencyLevel,
@@ -420,6 +421,9 @@ function DashboardPage() {
                               {todo.title}
                             </label>
                             <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
+                              <span className="rounded bg-secondary px-1.5 py-0.5 font-mono text-[10px] font-medium text-secondary-foreground">
+                                {formatShortDayLabel(todo.scheduledDate, now)}
+                              </span>
                               <span className="inline-flex items-center gap-1 font-mono">
                                 <Clock className="size-3" />
                                 {todo.estimatedMinutes}m
@@ -449,13 +453,16 @@ function DashboardPage() {
             </div>
 
             <section className="space-y-4">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h2 className="font-display text-2xl font-medium text-foreground">Courses &amp; Exam Topics</h2>
                   <p className="text-sm text-muted-foreground">
                     Click any course or topic to open its unified split-screen Study Workspace.
                   </p>
                 </div>
+                <Button asChild size="sm" variant="outline">
+                  <Link to="/courses">Syllabus Uploader &amp; All Courses</Link>
+                </Button>
               </div>
 
               {data.courses.length === 0 ? (

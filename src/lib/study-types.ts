@@ -122,4 +122,46 @@ export interface RescueBlock {
   estimatedMinutes: number;
   reason: string;
   selected: boolean;
+  scheduledDate: string;
+  dayIndex: number;
+  dayLabel: string;
+  sourceType: "overdue-todo" | "overdue-deadline" | "unmastered-subtopic" | "urgent-deadline";
+  existingTodoId?: string;
+  subtopicId?: string;
+}
+
+export interface ActiveRecallQuestion {
+  id: string;
+  question: string;
+  options: string[];
+  correctIndex: number;
+  explanation: string;
+}
+
+export interface ExtractedSyllabusItem {
+  id: string;
+  title: string;
+  dueAtUtc: string;
+  gradeWeight: number;
+  isExam: boolean;
+  estimatedMinutes: number;
+  selected: boolean;
+}
+
+export interface ExamReviewBlock {
+  id: string;
+  examTitle: string;
+  courseId: string;
+  title: string;
+  daysBefore: 7 | 3 | 1;
+  scheduledDate: string;
+  estimatedMinutes: number;
+}
+
+export interface RubricAuditItem {
+  id: string;
+  criterion: string;
+  weight: string;
+  status: "met" | "partial" | "missing";
+  feedback: string;
 }

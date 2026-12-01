@@ -1,6 +1,9 @@
 import { useRef, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import {
+  ArrowDown,
+  ArrowUp,
+  CalendarClock,
   ChevronDown,
   ChevronRight,
   ExternalLink,
@@ -10,7 +13,7 @@ import {
   Plus,
   Trash2,
 } from "lucide-react";
-import { formatFileSize } from "@/lib/study-logic";
+import { formatFileSize, formatShortDayLabel, toLocalDateString } from "@/lib/study-logic";
 import { useStudy } from "@/lib/study-store";
 import type { Course, ExamTopic, Subtopic, TopicFile } from "@/lib/study-types";
 import { Button } from "@/components/ui/button";
@@ -29,6 +32,7 @@ export function TopicSidebar({
   activeTopicId,
   onSelectTopic,
   onAddTopicOpen,
+  onRequestActiveRecall,
 }: {
   course: Course;
   allCourses: Course[];
@@ -38,8 +42,18 @@ export function TopicSidebar({
   activeTopicId: string;
   onSelectTopic: (topicId: string) => void;
   onAddTopicOpen: () => void;
+  onRequestActiveRecall: (topic: ExamTopic, subtopic: Subtopic) => void;
 }) {
-  const { addSubtopic, toggleSubtopic, deleteSubtopic, addTopicFile, deleteTopicFile, openTopicFile } = useStudy();
+  const {
+    addSubtopic,
+    reorderTopic,
+    reorderSubtopic,
+    setSubtopicMastery,
+    deleteSubtopic,
+    addTopicFile,
+    deleteTopicFile,
+    openTopicFile,
+  } = useStudy();
   const navigate = useNavigate();
   const [openTopics, setOpenTopics] = useState<Record<string, boolean>>(() =>
     Object.fromEntries(topics.map((t) => [t.id, true])),
@@ -133,8 +147,12 @@ export function TopicSidebar({
             No exam topics yet. Add your first topic to organize subtopics, files, and study notes.
           </div>
         ) : (
-          topics.map((topic) => {
-            const topicSubs = subtopics.filter((s) => s.topicId === topic.id);
+          [...topics]
+            .sort((a, b) => a.sortOrder - b.sortOrder)
+            .map((topic, topicIdx, sortedTopics) => {
+            const topicSubs = subtopics
+              .filter((s) => s.topicId === topic.id)
+              .sort((a, b) => a.sortOrder - b.sortOrder);
             const doneCount = topicSubs.filter((s) => s.isCompleted).length;
             const files = topicFiles.filter((f) => f.topicId === topic.id);
             const isSelected = topic.id === activeTopicId;
@@ -169,40 +187,107 @@ export function TopicSidebar({
                       {topic.title}
                     </p>
                     <p className="mt-0.5 font-mono text-[11px] text-muted-foreground">
-                      {doneCount}/{topicSubs.length} subtopics · {files.length} {files.length === 1 ? "file" : "files"}
+                      {doneCount}/{topicSubs.length} mastered · {files.length} {files.length === 1 ? "file" : "files"}
                     </p>
                   </button>
+                  {sortedTopics.length > 1 && (
+                    <div className="flex items-center gap-0.5 shrink-0">
+                      <button
+                        type="button"
+                        disabled={topicIdx === 0}
+                        onClick={() => void reorderTopic(course.id, topic.id, "up")}
+                        aria-label={`Move topic ${topic.title} up`}
+                        className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-30"
+                      >
+                        <ArrowUp className="size-3" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={topicIdx === sortedTopics.length - 1}
+                        onClick={() => void reorderTopic(course.id, topic.id, "down")}
+                        aria-label={`Move topic ${topic.title} down`}
+                        className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-30"
+                      >
+                        <ArrowDown className="size-3" />
+                      </button>
+                    </div>
+                  )}
                 </div>
 
                 <CollapsibleContent className="border-t border-border/60 px-3 pt-2.5 pb-3 space-y-3">
                   <div className="space-y-1.5">
-                    {topicSubs.map((sub) => (
-                      <div key={sub.id} className="group flex items-start gap-2 rounded-md py-1">
-                        <Checkbox
-                          id={`sub-${sub.id}`}
-                          checked={sub.isCompleted}
-                          onCheckedChange={() => void toggleSubtopic(sub.id)}
-                          className="mt-0.5"
-                        />
-                        <label
-                          htmlFor={`sub-${sub.id}`}
-                          className={cn(
-                            "flex-1 cursor-pointer text-xs leading-relaxed",
-                            sub.isCompleted ? "line-through text-muted-foreground" : "text-foreground",
-                          )}
-                        >
-                          {sub.title}
-                        </label>
-                        <button
-                          type="button"
-                          onClick={() => void deleteSubtopic(sub.id)}
-                          aria-label={`Delete subtopic ${sub.title}`}
-                          className="opacity-0 group-hover:opacity-100 focus:opacity-100 text-muted-foreground hover:text-destructive p-0.5"
-                        >
-                          <Trash2 className="size-3" />
-                        </button>
-                      </div>
-                    ))}
+                    {topicSubs.map((sub, subIdx) => {
+                      const reviewLabel =
+                        !sub.isCompleted && sub.nextReviewAtUtc
+                          ? formatShortDayLabel(toLocalDateString(new Date(sub.nextReviewAtUtc)))
+                          : null;
+                      return (
+                        <div key={sub.id} className="group flex items-start gap-2 rounded-md py-1">
+                          <Checkbox
+                            id={`sub-${sub.id}`}
+                            checked={sub.isCompleted}
+                            onCheckedChange={() => {
+                              if (!sub.isCompleted) {
+                                onSelectTopic(topic.id);
+                                onRequestActiveRecall(topic, sub);
+                              } else {
+                                void setSubtopicMastery(sub.id, { mastered: false, nextReviewAtUtc: null });
+                              }
+                            }}
+                            className="mt-0.5"
+                          />
+                          <div className="min-w-0 flex-1">
+                            <label
+                              htmlFor={`sub-${sub.id}`}
+                              className={cn(
+                                "block cursor-pointer text-xs leading-relaxed",
+                                sub.isCompleted ? "line-through text-muted-foreground" : "text-foreground",
+                              )}
+                            >
+                              {sub.title}
+                            </label>
+                            {reviewLabel && (
+                              <span className="mt-0.5 inline-flex items-center gap-1 rounded bg-urgency-soon-soft px-1.5 py-0.5 font-mono text-[10px] font-medium text-urgency-soon">
+                                <CalendarClock className="size-2.5" />
+                                Review {reviewLabel}
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-0.5 opacity-60 group-hover:opacity-100 focus-within:opacity-100">
+                            {topicSubs.length > 1 && (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={subIdx === 0}
+                                  onClick={() => void reorderSubtopic(topic.id, sub.id, "up")}
+                                  aria-label={`Move subtopic ${sub.title} up`}
+                                  className="rounded p-0.5 text-muted-foreground hover:text-foreground disabled:opacity-30"
+                                >
+                                  <ArrowUp className="size-3" />
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={subIdx === topicSubs.length - 1}
+                                  onClick={() => void reorderSubtopic(topic.id, sub.id, "down")}
+                                  aria-label={`Move subtopic ${sub.title} down`}
+                                  className="rounded p-0.5 text-muted-foreground hover:text-foreground disabled:opacity-30"
+                                >
+                                  <ArrowDown className="size-3" />
+                                </button>
+                              </>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => void deleteSubtopic(sub.id)}
+                              aria-label={`Delete subtopic ${sub.title}`}
+                              className="rounded p-0.5 text-muted-foreground hover:text-destructive"
+                            >
+                              <Trash2 className="size-3" />
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
 
                     <form
                       onSubmit={(e) => {

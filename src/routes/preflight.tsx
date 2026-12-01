@@ -1,10 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
+import { useServerFn } from "@tanstack/react-start";
 import {
+  AlertCircle,
   CheckCircle2,
   ClipboardCheck,
   FileCheck2,
   FileText,
+  Loader2,
   Plus,
   Sparkles,
   Trash2,
@@ -20,10 +23,24 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
-import { checkCriterionCoverage, parseRubricCriteria } from "@/lib/study-logic";
+import { checkPreflightRubricFn } from "@/lib/gemini-ai.functions";
+import { checkCriterionCoverage, parseRubricCriteria, runDemoRubricCheck } from "@/lib/study-logic";
 import { useStudy } from "@/lib/study-store";
-import type { RubricCriterion } from "@/lib/study-types";
+import type { RubricAuditItem, RubricCriterion } from "@/lib/study-types";
 import { cn } from "@/lib/utils";
+
+function fileToBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const res = typeof reader.result === "string" ? reader.result : "";
+      const comma = res.indexOf(",");
+      resolve(comma >= 0 ? res.slice(comma + 1) : res);
+    };
+    reader.onerror = () => reject(new Error("Could not read PDF file."));
+    reader.readAsDataURL(file);
+  });
+}
 
 export const Route = createFileRoute("/preflight")({
   validateSearch: (search: Record<string, unknown>): { deadline: string | undefined } => ({
@@ -51,6 +68,7 @@ export const Route = createFileRoute("/preflight")({
 function PreflightPage() {
   const { deadline: deadlineParam } = Route.useSearch();
   const { mode, data, dataReady, upsertPreflight, uploadPreflightFile } = useStudy();
+  const runAiRubricCheck = useServerFn(checkPreflightRubricFn);
 
   const [selectedId, setSelectedId] = useState<string>("new");
   const [mobileTab, setMobileTab] = useState<"uploads" | "checklist">("uploads");
@@ -59,12 +77,21 @@ function PreflightPage() {
   const [draftFileName, setDraftFileName] = useState<string | null>(null);
   const [draftStoragePath, setDraftStoragePath] = useState<string | null>(null);
   const [draftText, setDraftText] = useState("");
+  const [draftPdfBase64, setDraftPdfBase64] = useState<string | null>(null);
   const [rubricFileName, setRubricFileName] = useState<string | null>(null);
   const [rubricStoragePath, setRubricStoragePath] = useState<string | null>(null);
   const [rubricText, setRubricText] = useState("");
+  const [rubricPdfBase64, setRubricPdfBase64] = useState<string | null>(null);
   const [checklist, setChecklist] = useState<RubricCriterion[]>([]);
   const [customCriterion, setCustomCriterion] = useState("");
   const [saving, setSaving] = useState(false);
+  const [auditing, setAuditing] = useState(false);
+  const [auditError, setAuditError] = useState<string | null>(null);
+  const [auditResult, setAuditResult] = useState<{
+    summary: string;
+    sourceLabel: string;
+    items: RubricAuditItem[];
+  } | null>(null);
 
   const draftInputRef = useRef<HTMLInputElement | null>(null);
   const rubricInputRef = useRef<HTMLInputElement | null>(null);
@@ -124,6 +151,10 @@ function PreflightPage() {
 
   function loadSubmission(id: string) {
     setSelectedId(id);
+    setDraftPdfBase64(null);
+    setRubricPdfBase64(null);
+    setAuditResult(null);
+    setAuditError(null);
     if (id === "new") {
       setAssignmentTitle("");
       setCourseId(data.courses[0]?.id ?? "none");
@@ -153,6 +184,11 @@ function PreflightPage() {
     const file = e.target.files?.[0];
     e.target.value = "";
     if (!file) return;
+    if (file.name.toLowerCase().endsWith(".pdf") || file.type === "application/pdf") {
+      setDraftPdfBase64(await fileToBase64(file));
+    } else {
+      setDraftPdfBase64(null);
+    }
     const res = await uploadPreflightFile(file, "draft");
     setDraftFileName(res.fileName);
     setDraftStoragePath(res.storagePath);
@@ -165,6 +201,11 @@ function PreflightPage() {
     const file = e.target.files?.[0];
     e.target.value = "";
     if (!file) return;
+    if (file.name.toLowerCase().endsWith(".pdf") || file.type === "application/pdf") {
+      setRubricPdfBase64(await fileToBase64(file));
+    } else {
+      setRubricPdfBase64(null);
+    }
     const res = await uploadPreflightFile(file, "rubric");
     setRubricFileName(res.fileName);
     setRubricStoragePath(res.storagePath);
@@ -174,6 +215,75 @@ function PreflightPage() {
       if (parsed.length > 0) setChecklist(parsed);
     }
     toast.success(`Attached rubric: ${res.fileName}`);
+  }
+
+  async function handleRunAiRubricCheck() {
+    const hasDraft = Boolean(draftPdfBase64 || draftText.trim());
+    const hasRubric = Boolean(rubricPdfBase64 || rubricText.trim());
+    if (!hasDraft || !hasRubric) {
+      toast.error("Attach or paste both your draft and grading rubric first.");
+      return;
+    }
+    setAuditing(true);
+    setAuditError(null);
+
+    if (mode === "demo") {
+      const res = runDemoRubricCheck(rubricText, draftText);
+      setAuditResult({ summary: res.summary, sourceLabel: "Demo Mode preview", items: res.items });
+      if (res.items.length > 0) {
+        setChecklist(
+          res.items.map((it) => ({
+            id: it.id,
+            criterion: it.criterion,
+            weight: it.weight,
+            checked: it.status === "met",
+            note: it.feedback,
+          })),
+        );
+      }
+      setMobileTab("checklist");
+      setAuditing(false);
+      toast.success("Pre-Flight rubric comparison complete.");
+      return;
+    }
+
+    try {
+      const res = await runAiRubricCheck({
+        data: {
+          assignmentTitle: assignmentTitle.trim() || "Assignment Draft",
+          ...(draftText.trim() ? { draftText } : {}),
+          ...(draftPdfBase64 ? { draftPdfBase64 } : {}),
+          ...(rubricText.trim() ? { rubricText } : {}),
+          ...(rubricPdfBase64 ? { rubricPdfBase64 } : {}),
+        },
+      });
+      if (!res.ok) {
+        setAuditError(res.error ?? "Could not complete AI rubric check.");
+        return;
+      }
+      setAuditResult({
+        summary: res.summary,
+        sourceLabel: `Gemini (${res.model})`,
+        items: res.items,
+      });
+      if (res.items.length > 0) {
+        setChecklist(
+          res.items.map((it) => ({
+            id: it.id,
+            criterion: it.criterion,
+            weight: it.weight,
+            checked: it.status === "met",
+            note: it.feedback,
+          })),
+        );
+      }
+      setMobileTab("checklist");
+      toast.success("AI Pre-Flight rubric check finished.");
+    } catch {
+      setAuditError("Could not reach the AI rubric checker. Please try again.");
+    } finally {
+      setAuditing(false);
+    }
   }
 
   function handleExtractCriteria() {
@@ -346,9 +456,18 @@ function PreflightPage() {
                     <Upload className="size-3.5" />
                     Upload Rubric
                   </Button>
-                  <Button type="button" size="sm" onClick={handleExtractCriteria} className="gap-1.5">
-                    <Sparkles className="size-3.5" />
+                  <Button type="button" size="sm" variant="secondary" onClick={handleExtractCriteria}>
                     Build Checklist
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={auditing}
+                    onClick={() => void handleRunAiRubricCheck()}
+                    className="gap-1.5"
+                  >
+                    {auditing ? <Loader2 className="size-3.5 animate-spin" /> : <Sparkles className="size-3.5" />}
+                    {auditing ? "Checking..." : "AI Rubric Check"}
                   </Button>
                 </div>
               </div>
@@ -393,6 +512,52 @@ function PreflightPage() {
                 style={{ width: `${readinessPct}%` }}
               />
             </div>
+
+            {auditError && (
+              <div role="alert" className="mt-4 rounded-xl border border-destructive/30 bg-destructive/5 p-3.5 text-xs text-destructive">
+                {auditError}
+              </div>
+            )}
+
+            {auditResult && (
+              <div className="mt-4 rounded-xl border border-border bg-muted/40 p-4 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-foreground">
+                    <AlertCircle className="size-3.5 text-primary" />
+                    Rubric Audit Summary
+                  </span>
+                  <span className="rounded-full bg-secondary px-2 py-0.5 font-mono text-[10px] text-secondary-foreground">
+                    {auditResult.sourceLabel}
+                  </span>
+                </div>
+                <p className="text-xs text-muted-foreground">{auditResult.summary}</p>
+                {auditResult.items.filter((i) => i.status !== "met").length > 0 && (
+                  <div className="space-y-1.5 pt-1">
+                    <p className="text-[11px] font-semibold uppercase tracking-wider text-urgency-critical">
+                      Missing or Incomplete Requirements
+                    </p>
+                    <ul className="space-y-1.5">
+                      {auditResult.items
+                        .filter((i) => i.status !== "met")
+                        .map((missing) => (
+                          <li
+                            key={missing.id}
+                            className="rounded-lg border border-urgency-critical/25 bg-card px-3 py-2 text-xs"
+                          >
+                            <span className="font-medium text-foreground">{missing.criterion}</span>
+                            {missing.weight ? (
+                              <span className="ml-1.5 font-mono text-[10px] text-muted-foreground">
+                                ({missing.weight})
+                              </span>
+                            ) : null}
+                            <p className="mt-0.5 text-[11px] text-muted-foreground">{missing.feedback}</p>
+                          </li>
+                        ))}
+                    </ul>
+                  </div>
+                )}
+              </div>
+            )}
 
             <div className="mt-5 flex-1 space-y-2.5">
               {checklist.length === 0 ? (

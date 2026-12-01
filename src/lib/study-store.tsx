@@ -8,6 +8,7 @@ import type { Json } from "@/integrations/supabase/types";
 import { syncCanvasCalendarFn, type CanvasSyncResult, type SyncedDeadlineChange } from "./canvas-sync.functions";
 import { createDemoStudyData } from "./demo-data";
 import { createSampleCanvasIcs, matchCourseByHint, parseIcsEvents } from "./ics-parser";
+import { reorderByIndex, toLocalDateString } from "./study-logic";
 import type {
   AccentTone,
   AssignmentStatus,
@@ -15,9 +16,12 @@ import type {
   DailyTodo,
   Deadline,
   DeadlineKind,
+  ExamReviewBlock,
   ExamTopic,
+  ExtractedSyllabusItem,
   PomodoroSession,
   PreflightSubmission,
+  RescueBlock,
   RubricCriterion,
   StudyData,
   Subtopic,
@@ -53,9 +57,12 @@ interface StudyContextValue {
   signOut: () => Promise<void>;
   addCourse: (input: { code: string; title: string; instructor: string; accentTone: AccentTone }) => Promise<Course | null>;
   addTopic: (input: { courseId: string; title: string; examDate?: string | null }) => Promise<ExamTopic | null>;
+  reorderTopic: (courseId: string, topicId: string, direction: "up" | "down") => Promise<void>;
   updateTopicNotes: (topicId: string, notesMarkdown: string) => Promise<void>;
   addSubtopic: (topicId: string, title: string) => Promise<void>;
+  reorderSubtopic: (topicId: string, subtopicId: string, direction: "up" | "down") => Promise<void>;
   toggleSubtopic: (subtopicId: string) => Promise<void>;
+  setSubtopicMastery: (subtopicId: string, input: { mastered: boolean; nextReviewAtUtc: string | null }) => Promise<void>;
   deleteSubtopic: (subtopicId: string) => Promise<void>;
   addTopicFile: (input: { topicId: string; name: string; fileType: TopicFileType; file?: File; externalUrl?: string }) => Promise<void>;
   deleteTopicFile: (fileId: string) => Promise<void>;
@@ -76,8 +83,14 @@ interface StudyContextValue {
   resyncSavedCanvasFeeds: () => Promise<CanvasSyncResult>;
   dismissDeadlineChanges: () => Promise<void>;
   logPomodoroSession: (input: { subtopicId: string | null; plannedMinutes: number; actualMinutes: number; microGoal: string; completed: boolean }) => Promise<void>;
-  addDailyTodo: (input: { title: string; courseId?: string | null; estimatedMinutes?: number; isRescued?: boolean }) => Promise<void>;
-  addBulkTodos: (items: Array<{ title: string; courseId?: string | null; estimatedMinutes: number; isRescued: boolean }>) => Promise<void>;
+  addDailyTodo: (input: { title: string; courseId?: string | null; estimatedMinutes?: number; scheduledDate?: string; isRescued?: boolean }) => Promise<void>;
+  addBulkTodos: (items: Array<{ title: string; courseId?: string | null; estimatedMinutes: number; scheduledDate?: string; isRescued: boolean }>) => Promise<void>;
+  applyRescuePlan: (blocks: RescueBlock[]) => Promise<number>;
+  importSyllabusSchedule: (input: {
+    courseId: string;
+    items: ExtractedSyllabusItem[];
+    reviewBlocks: ExamReviewBlock[];
+  }) => Promise<{ assignmentsAdded: number; reviewBlocksAdded: number }>;
   toggleDailyTodo: (todoId: string) => Promise<void>;
   deleteDailyTodo: (todoId: string) => Promise<void>;
   upsertPreflight: (input: {
@@ -153,7 +166,7 @@ export function StudyProvider({ children }: { children: ReactNode }) {
           supabase.from("subtopics").select("*").order("sort_order", { ascending: true }).limit(500),
           supabase.from("files").select("*").order("created_at", { ascending: false }).limit(200),
           supabase.from("assignments").select("*").order("due_at_utc", { ascending: true }).limit(200),
-          supabase.from("daily_todos").select("*").order("created_at", { ascending: true }).limit(100),
+          supabase.from("daily_todos").select("*").order("scheduled_date", { ascending: true }).order("created_at", { ascending: true }).limit(200),
           supabase.from("preflight_submissions").select("*").order("updated_at", { ascending: false }).limit(50),
           supabase.from("pomodoro_sessions").select("*").order("created_at", { ascending: false }).limit(100),
         ]);
@@ -496,6 +509,42 @@ export function StudyProvider({ children }: { children: ReactNode }) {
     [data, mode, persistDemo, user],
   );
 
+  const reorderTopic: StudyContextValue["reorderTopic"] = useCallback(
+    async (courseId, topicId, direction) => {
+      const courseTopics = data.topics
+        .filter((t) => t.courseId === courseId)
+        .sort((a, b) => a.sortOrder - b.sortOrder);
+      const reordered = reorderByIndex(courseTopics, topicId, direction).map((t, idx) => ({
+        ...t,
+        sortOrder: idx,
+      }));
+      if (reordered === courseTopics) return;
+      const orderMap = new Map(reordered.map((t) => [t.id, t.sortOrder]));
+      const nextTopics = data.topics
+        .map((t) => (orderMap.has(t.id) ? { ...t, sortOrder: orderMap.get(t.id)! } : t))
+        .sort((a, b) => a.sortOrder - b.sortOrder);
+
+      if (mode === "demo") {
+        persistDemo({ ...data, topics: nextTopics });
+        return;
+      }
+      setData((prev) => ({
+        ...prev,
+        topics: prev.topics
+          .map((t) => (orderMap.has(t.id) ? { ...t, sortOrder: orderMap.get(t.id)! } : t))
+          .sort((a, b) => a.sortOrder - b.sortOrder),
+      }));
+      const updates = reordered.map((t) =>
+        supabase.from("topics").update({ order_index: t.sortOrder }).eq("id", t.id),
+      );
+      const results = await Promise.all(updates);
+      if (results.some((r) => r.error)) {
+        toast.error("Could not save topic order.");
+      }
+    },
+    [data, mode, persistDemo],
+  );
+
   const updateTopicNotes = useCallback(
     async (topicId: string, notesMarkdown: string) => {
       const updatedAt = new Date().toISOString();
@@ -565,6 +614,71 @@ export function StudyProvider({ children }: { children: ReactNode }) {
       }));
     },
     [data, mode, persistDemo, user],
+  );
+
+  const reorderSubtopic: StudyContextValue["reorderSubtopic"] = useCallback(
+    async (topicId, subtopicId, direction) => {
+      const topicSubs = data.subtopics
+        .filter((s) => s.topicId === topicId)
+        .sort((a, b) => a.sortOrder - b.sortOrder);
+      const reordered = reorderByIndex(topicSubs, subtopicId, direction).map((s, idx) => ({
+        ...s,
+        sortOrder: idx,
+      }));
+      if (reordered === topicSubs) return;
+      const orderMap = new Map(reordered.map((s) => [s.id, s.sortOrder]));
+      const nextSubs = data.subtopics
+        .map((s) => (orderMap.has(s.id) ? { ...s, sortOrder: orderMap.get(s.id)! } : s))
+        .sort((a, b) => a.sortOrder - b.sortOrder);
+
+      if (mode === "demo") {
+        persistDemo({ ...data, subtopics: nextSubs });
+        return;
+      }
+      setData((prev) => ({
+        ...prev,
+        subtopics: prev.subtopics
+          .map((s) => (orderMap.has(s.id) ? { ...s, sortOrder: orderMap.get(s.id)! } : s))
+          .sort((a, b) => a.sortOrder - b.sortOrder),
+      }));
+      const results = await Promise.all(
+        reordered.map((s) => supabase.from("subtopics").update({ sort_order: s.sortOrder }).eq("id", s.id)),
+      );
+      if (results.some((r) => r.error)) {
+        toast.error("Could not save subtopic order.");
+      }
+    },
+    [data, mode, persistDemo],
+  );
+
+  const setSubtopicMastery: StudyContextValue["setSubtopicMastery"] = useCallback(
+    async (subtopicId, { mastered, nextReviewAtUtc }) => {
+      if (mode === "demo") {
+        persistDemo({
+          ...data,
+          subtopics: data.subtopics.map((s) =>
+            s.id === subtopicId ? { ...s, isCompleted: mastered, nextReviewAtUtc } : s,
+          ),
+        });
+        return;
+      }
+      setData((prev) => ({
+        ...prev,
+        subtopics: prev.subtopics.map((s) =>
+          s.id === subtopicId ? { ...s, isCompleted: mastered, nextReviewAtUtc } : s,
+        ),
+      }));
+      const { error } = await supabase
+        .from("subtopics")
+        .update({
+          is_completed: mastered,
+          is_mastered: mastered,
+          next_review_at_utc: nextReviewAtUtc,
+        })
+        .eq("id", subtopicId);
+      if (error) toast.error("Could not update subtopic mastery.");
+    },
+    [data, mode, persistDemo],
   );
 
   const toggleSubtopic = useCallback(
@@ -1003,10 +1117,10 @@ export function StudyProvider({ children }: { children: ReactNode }) {
   );
 
   const addDailyTodo: StudyContextValue["addDailyTodo"] = useCallback(
-    async ({ title, courseId, estimatedMinutes = 25, isRescued = false }) => {
+    async ({ title, courseId, estimatedMinutes = 25, scheduledDate, isRescued = false }) => {
       const clean = title.trim();
       if (!clean) return;
-      const today = new Date().toISOString().slice(0, 10);
+      const dateStr = scheduledDate || toLocalDateString(new Date());
       if (mode === "demo") {
         const item: DailyTodo = {
           id: `td-${crypto.randomUUID().slice(0, 8)}`,
@@ -1014,7 +1128,7 @@ export function StudyProvider({ children }: { children: ReactNode }) {
           title: clean,
           estimatedMinutes: Math.max(5, estimatedMinutes),
           isCompleted: false,
-          scheduledDate: today,
+          scheduledDate: dateStr,
           isRescued,
         };
         persistDemo({ ...data, dailyTodos: [...data.dailyTodos, item] });
@@ -1028,7 +1142,7 @@ export function StudyProvider({ children }: { children: ReactNode }) {
           course_id: courseId ?? null,
           title: clean,
           estimated_minutes: Math.max(5, estimatedMinutes),
-          scheduled_date: today,
+          scheduled_date: dateStr,
           is_rescued: isRescued,
         })
         .select()
@@ -1059,7 +1173,7 @@ export function StudyProvider({ children }: { children: ReactNode }) {
   const addBulkTodos: StudyContextValue["addBulkTodos"] = useCallback(
     async (items) => {
       if (items.length === 0) return;
-      const today = new Date().toISOString().slice(0, 10);
+      const today = toLocalDateString(new Date());
       if (mode === "demo") {
         const created: DailyTodo[] = items.map((it) => ({
           id: `td-${crypto.randomUUID().slice(0, 8)}`,
@@ -1067,7 +1181,7 @@ export function StudyProvider({ children }: { children: ReactNode }) {
           title: it.title,
           estimatedMinutes: it.estimatedMinutes,
           isCompleted: false,
-          scheduledDate: today,
+          scheduledDate: it.scheduledDate || today,
           isRescued: it.isRescued,
         }));
         persistDemo({ ...data, dailyTodos: [...created, ...data.dailyTodos] });
@@ -1082,7 +1196,7 @@ export function StudyProvider({ children }: { children: ReactNode }) {
             course_id: it.courseId ?? null,
             title: it.title,
             estimated_minutes: it.estimatedMinutes,
-            scheduled_date: today,
+            scheduled_date: it.scheduledDate || today,
             is_rescued: it.isRescued,
           })),
         )
@@ -1101,6 +1215,213 @@ export function StudyProvider({ children }: { children: ReactNode }) {
         isRescued: r.is_rescued,
       }));
       setData((prev) => ({ ...prev, dailyTodos: [...created, ...prev.dailyTodos] }));
+    },
+    [data, mode, persistDemo, user],
+  );
+
+  const applyRescuePlan: StudyContextValue["applyRescuePlan"] = useCallback(
+    async (blocks) => {
+      const selected = blocks.filter((b) => b.selected);
+      if (selected.length === 0) return 0;
+
+      const toReschedule = selected.filter((b) => Boolean(b.existingTodoId));
+      const toInsert = selected.filter((b) => !b.existingTodoId);
+
+      if (mode === "demo") {
+        const rescheduleMap = new Map(toReschedule.map((b) => [b.existingTodoId!, b.scheduledDate]));
+        const updatedExisting = data.dailyTodos.map((t) =>
+          rescheduleMap.has(t.id)
+            ? { ...t, scheduledDate: rescheduleMap.get(t.id)!, isRescued: true }
+            : t,
+        );
+        const created: DailyTodo[] = toInsert.map((b) => ({
+          id: `td-${crypto.randomUUID().slice(0, 8)}`,
+          courseId: b.courseId,
+          title: b.title,
+          estimatedMinutes: b.estimatedMinutes,
+          isCompleted: false,
+          scheduledDate: b.scheduledDate,
+          isRescued: true,
+        }));
+        persistDemo({
+          ...data,
+          dailyTodos: [...updatedExisting, ...created].sort((a, b) =>
+            a.scheduledDate.localeCompare(b.scheduledDate),
+          ),
+        });
+        return selected.length;
+      }
+
+      if (!user) return 0;
+      if (toReschedule.length > 0) {
+        await Promise.all(
+          toReschedule.map((b) =>
+            supabase
+              .from("daily_todos")
+              .update({ scheduled_date: b.scheduledDate, is_rescued: true })
+              .eq("id", b.existingTodoId!),
+          ),
+        );
+      }
+      let created: DailyTodo[] = [];
+      if (toInsert.length > 0) {
+        const { data: rows, error } = await supabase
+          .from("daily_todos")
+          .insert(
+            toInsert.map((b) => ({
+              user_id: user.id,
+              course_id: b.courseId,
+              title: b.title,
+              estimated_minutes: b.estimatedMinutes,
+              scheduled_date: b.scheduledDate,
+              is_rescued: true,
+            })),
+          )
+          .select();
+        if (error) {
+          toast.error("Could not save all rescue blocks.");
+          return 0;
+        }
+        created = (rows ?? []).map((r) => ({
+          id: r.id,
+          courseId: r.course_id,
+          title: r.title,
+          estimatedMinutes: r.estimated_minutes,
+          isCompleted: r.is_completed,
+          scheduledDate: r.scheduled_date,
+          isRescued: r.is_rescued,
+        }));
+      }
+      const rescheduleMap = new Map(toReschedule.map((b) => [b.existingTodoId!, b.scheduledDate]));
+      setData((prev) => ({
+        ...prev,
+        dailyTodos: [
+          ...prev.dailyTodos.map((t) =>
+            rescheduleMap.has(t.id)
+              ? { ...t, scheduledDate: rescheduleMap.get(t.id)!, isRescued: true }
+              : t,
+          ),
+          ...created,
+        ].sort((a, b) => a.scheduledDate.localeCompare(b.scheduledDate)),
+      }));
+      return selected.length;
+    },
+    [data, mode, persistDemo, user],
+  );
+
+  const importSyllabusSchedule: StudyContextValue["importSyllabusSchedule"] = useCallback(
+    async ({ courseId, items, reviewBlocks }) => {
+      const chosenItems = items.filter((i) => i.selected);
+      if (chosenItems.length === 0) return { assignmentsAdded: 0, reviewBlocksAdded: 0 };
+
+      if (mode === "demo") {
+        const newDeadlines: Deadline[] = chosenItems.map((it) => ({
+          id: `d-${crypto.randomUUID().slice(0, 8)}`,
+          courseId,
+          topicId: data.topics.find((t) => t.courseId === courseId)?.id ?? null,
+          title: it.title,
+          kind: it.isExam ? "exam" : "assignment",
+          dueAt: it.dueAtUtc,
+          gradeWeight: Math.max(0, Math.min(100, it.gradeWeight)),
+          status: "todo",
+          isExam: it.isExam,
+          externalUid: null,
+          previousDueAtUtc: null,
+          dueDateChangedAt: null,
+          estimatedMinutes: Math.max(15, it.estimatedMinutes),
+          isCompleted: false,
+        }));
+        const newTodos: DailyTodo[] = reviewBlocks.map((rb) => ({
+          id: `td-${crypto.randomUUID().slice(0, 8)}`,
+          courseId: rb.courseId,
+          title: rb.title,
+          estimatedMinutes: rb.estimatedMinutes,
+          isCompleted: false,
+          scheduledDate: rb.scheduledDate,
+          isRescued: false,
+        }));
+        persistDemo({
+          ...data,
+          deadlines: [...data.deadlines, ...newDeadlines],
+          dailyTodos: [...data.dailyTodos, ...newTodos].sort((a, b) =>
+            a.scheduledDate.localeCompare(b.scheduledDate),
+          ),
+        });
+        return { assignmentsAdded: newDeadlines.length, reviewBlocksAdded: newTodos.length };
+      }
+
+      if (!user) return { assignmentsAdded: 0, reviewBlocksAdded: 0 };
+      const { data: insertedAssignments, error: assignErr } = await supabase
+        .from("assignments")
+        .insert(
+          chosenItems.map((it) => ({
+            user_id: user.id,
+            course_id: courseId,
+            title: it.title,
+            due_at_utc: it.dueAtUtc,
+            grade_weight: Math.max(0, Math.min(100, it.gradeWeight)),
+            status: "todo",
+            is_exam: it.isExam,
+            estimated_minutes: Math.max(15, it.estimatedMinutes),
+          })),
+        )
+        .select();
+      if (assignErr || !insertedAssignments) {
+        toast.error("Could not save syllabus assignments.");
+        return { assignmentsAdded: 0, reviewBlocksAdded: 0 };
+      }
+
+      let createdTodos: DailyTodo[] = [];
+      if (reviewBlocks.length > 0) {
+        const { data: todoRows } = await supabase
+          .from("daily_todos")
+          .insert(
+            reviewBlocks.map((rb) => ({
+              user_id: user.id,
+              course_id: rb.courseId,
+              title: rb.title,
+              estimated_minutes: rb.estimatedMinutes,
+              scheduled_date: rb.scheduledDate,
+              is_rescued: false,
+            })),
+          )
+          .select();
+        createdTodos = (todoRows ?? []).map((r) => ({
+          id: r.id,
+          courseId: r.course_id,
+          title: r.title,
+          estimatedMinutes: r.estimated_minutes,
+          isCompleted: r.is_completed,
+          scheduledDate: r.scheduled_date,
+          isRescued: r.is_rescued,
+        }));
+      }
+
+      const newDeadlines: Deadline[] = insertedAssignments.map((r) => ({
+        id: r.id,
+        courseId: r.course_id,
+        topicId: null,
+        title: r.title,
+        kind: r.is_exam ? "exam" : "assignment",
+        dueAt: r.due_at_utc,
+        gradeWeight: Number(r.grade_weight ?? 0),
+        status: "todo",
+        isExam: r.is_exam,
+        externalUid: r.external_uid,
+        previousDueAtUtc: r.previous_due_at_utc,
+        dueDateChangedAt: r.due_date_changed_at,
+        estimatedMinutes: r.estimated_minutes,
+        isCompleted: false,
+      }));
+
+      setData((prev) => ({
+        ...prev,
+        deadlines: [...prev.deadlines, ...newDeadlines],
+        dailyTodos: [...prev.dailyTodos, ...createdTodos].sort((a, b) =>
+          a.scheduledDate.localeCompare(b.scheduledDate),
+        ),
+      }));
+      return { assignmentsAdded: newDeadlines.length, reviewBlocksAdded: createdTodos.length };
     },
     [data, mode, persistDemo, user],
   );
@@ -1231,9 +1552,12 @@ export function StudyProvider({ children }: { children: ReactNode }) {
       signOut,
       addCourse,
       addTopic,
+      reorderTopic,
       updateTopicNotes,
       addSubtopic,
+      reorderSubtopic,
       toggleSubtopic,
+      setSubtopicMastery,
       deleteSubtopic,
       addTopicFile,
       deleteTopicFile,
@@ -1247,6 +1571,8 @@ export function StudyProvider({ children }: { children: ReactNode }) {
       logPomodoroSession,
       addDailyTodo,
       addBulkTodos,
+      applyRescuePlan,
+      importSyllabusSchedule,
       toggleDailyTodo,
       deleteDailyTodo,
       upsertPreflight,
@@ -1254,10 +1580,10 @@ export function StudyProvider({ children }: { children: ReactNode }) {
     }),
     [
       mode, user, data, loadingData, dataReady, enterDemoMode, exitDemoMode, signOut,
-      addCourse, addTopic, updateTopicNotes, addSubtopic, toggleSubtopic, deleteSubtopic,
+      addCourse, addTopic, reorderTopic, updateTopicNotes, addSubtopic, reorderSubtopic, toggleSubtopic, setSubtopicMastery, deleteSubtopic,
       addTopicFile, deleteTopicFile, openTopicFile, addDeadline, toggleDeadline, deleteDeadline,
       syncCanvasCalendar, resyncSavedCanvasFeeds, dismissDeadlineChanges, logPomodoroSession,
-      addDailyTodo, addBulkTodos, toggleDailyTodo, deleteDailyTodo, upsertPreflight, uploadPreflightFile,
+      addDailyTodo, addBulkTodos, applyRescuePlan, importSyllabusSchedule, toggleDailyTodo, deleteDailyTodo, upsertPreflight, uploadPreflightFile,
     ],
   );
 
