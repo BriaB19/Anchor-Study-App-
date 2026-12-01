@@ -95,14 +95,20 @@ export function AddDeadlineDialog({
   const [kind, setKind] = useState<DeadlineKind>("assignment");
   const [dueDate, setDueDate] = useState(() => new Date(Date.now() + 48 * 3600 * 1000).toISOString().slice(0, 16));
   const [minutes, setMinutes] = useState("60");
+  const [gradeWeight, setGradeWeight] = useState("10");
   const [saving, setSaving] = useState(false);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     const targetCourse = courseId || courses[0]?.id;
     const parsedMin = Number(minutes);
+    const parsedWeight = Number(gradeWeight);
     if (!targetCourse || !title.trim() || !dueDate || !Number.isFinite(parsedMin) || parsedMin < 5 || parsedMin > 1200) {
       toast.error("Please fill in all fields with a valid study estimate (5–1200 min).");
+      return;
+    }
+    if (!Number.isFinite(parsedWeight) || parsedWeight < 0 || parsedWeight > 100) {
+      toast.error("Grade weight must be between 0 and 100%.");
       return;
     }
     setSaving(true);
@@ -112,6 +118,8 @@ export function AddDeadlineDialog({
         title,
         kind,
         dueAt: new Date(dueDate).toISOString(),
+        gradeWeight: parsedWeight,
+        isExam: kind === "exam",
         estimatedMinutes: Math.round(parsedMin),
       });
       toast.success("Deadline added.");
@@ -144,7 +152,7 @@ export function AddDeadlineDialog({
             <Label htmlFor="dl-title">Title</Label>
             <Input id="dl-title" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Midterm Exam 2" required />
           </div>
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-3 gap-3">
             <div className="space-y-1.5">
               <Label htmlFor="dl-kind">Type</Label>
               <Select value={kind} onValueChange={(v) => setKind(v as DeadlineKind)}>
@@ -156,6 +164,10 @@ export function AddDeadlineDialog({
                   <SelectItem value="reading">Reading</SelectItem>
                 </SelectContent>
               </Select>
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="dl-weight">Weight (%)</Label>
+              <Input id="dl-weight" type="number" min={0} max={100} value={gradeWeight} onChange={(e) => setGradeWeight(e.target.value)} required />
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="dl-minutes">Est. minutes</Label>

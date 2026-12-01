@@ -1,16 +1,25 @@
 import { useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
-import { Anchor, ArrowRight, Sparkles } from "lucide-react";
+import { Anchor, ArrowRight, Mail, Sparkles } from "lucide-react";
 import { LovableMark } from "@lovable.dev/cloud-auth-js/react";
 import { toast } from "sonner";
 import { lovable } from "@/integrations/lovable";
+import { supabase } from "@/integrations/supabase/client";
 import { useStudy } from "@/lib/study-store";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { cn } from "@/lib/utils";
 
 export function AuthGate({ onAuthenticated }: { onAuthenticated?: () => void }) {
   const { enterDemoMode } = useStudy();
   const navigate = useNavigate();
   const [pendingProvider, setPendingProvider] = useState<"google" | "lovable" | null>(null);
+  const [authTab, setAuthTab] = useState<"signin" | "signup">("signin");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [emailLoading, setEmailLoading] = useState(false);
+  const [confirmNotice, setConfirmNotice] = useState<string | null>(null);
 
   async function handleOAuth(provider: "google" | "lovable") {
     setPendingProvider(provider);
@@ -39,6 +48,68 @@ export function AuthGate({ onAuthenticated }: { onAuthenticated?: () => void }) 
       onAuthenticated();
     } else {
       void navigate({ to: "/dashboard" });
+    }
+  }
+
+  async function handleEmailSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    const cleanEmail = email.trim();
+    if (!cleanEmail || password.length < 6) {
+      toast.error("Enter a valid email and a password of at least 6 characters.");
+      return;
+    }
+    setEmailLoading(true);
+    setConfirmNotice(null);
+    try {
+      if (authTab === "signin") {
+        const { error } = await supabase.auth.signInWithPassword({ email: cleanEmail, password });
+        if (error) {
+          toast.error(error.message);
+          return;
+        }
+        if (onAuthenticated) onAuthenticated();
+        else await navigate({ to: "/dashboard" });
+      } else {
+        const { data, error } = await supabase.auth.signUp({
+          email: cleanEmail,
+          password,
+          options: { emailRedirectTo: window.location.origin },
+        });
+        if (error) {
+          toast.error(error.message);
+          return;
+        }
+        if (data.session) {
+          if (onAuthenticated) onAuthenticated();
+          else await navigate({ to: "/dashboard" });
+        } else {
+          setConfirmNotice(`Confirmation link sent to ${cleanEmail}. Check your inbox to activate your account.`);
+          setPassword("");
+        }
+      }
+    } finally {
+      setEmailLoading(false);
+    }
+  }
+
+  async function handleForgotPassword() {
+    const cleanEmail = email.trim();
+    if (!cleanEmail) {
+      toast.error("Enter your email address first so we can send a reset link.");
+      return;
+    }
+    setEmailLoading(true);
+    try {
+      const { error } = await supabase.auth.resetPasswordForEmail(cleanEmail, {
+        redirectTo: `${window.location.origin}/reset-password`,
+      });
+      if (error) {
+        toast.error(error.message);
+        return;
+      }
+      toast.success(`Password reset email sent to ${cleanEmail}.`);
+    } finally {
+      setEmailLoading(false);
     }
   }
 
@@ -96,11 +167,104 @@ export function AuthGate({ onAuthenticated }: { onAuthenticated?: () => void }) 
             Sign in to sync your courses, notes, and uploaded rubrics across devices.
           </p>
 
-          <div className="mt-6 space-y-3">
+          <div className="mt-5 grid grid-cols-2 rounded-lg bg-muted p-1" role="tablist">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={authTab === "signin"}
+              onClick={() => {
+                setAuthTab("signin");
+                setConfirmNotice(null);
+              }}
+              className={cn(
+                "rounded-md py-1.5 text-xs font-medium transition-colors",
+                authTab === "signin" ? "bg-card text-foreground shadow-2xs" : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              Sign in
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={authTab === "signup"}
+              onClick={() => {
+                setAuthTab("signup");
+                setConfirmNotice(null);
+              }}
+              className={cn(
+                "rounded-md py-1.5 text-xs font-medium transition-colors",
+                authTab === "signup" ? "bg-card text-foreground shadow-2xs" : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              Create account
+            </button>
+          </div>
+
+          <form onSubmit={handleEmailSubmit} className="mt-4 space-y-3">
+            <div className="space-y-1">
+              <Label htmlFor="auth-email" className="text-xs">Email</Label>
+              <Input
+                id="auth-email"
+                type="email"
+                autoComplete="email"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="you@university.edu"
+                required
+              />
+            </div>
+            <div className="space-y-1">
+              <div className="flex items-center justify-between">
+                <Label htmlFor="auth-password" className="text-xs">Password</Label>
+                {authTab === "signin" && (
+                  <button
+                    type="button"
+                    onClick={() => void handleForgotPassword()}
+                    className="text-[11px] font-medium text-primary hover:underline"
+                  >
+                    Forgot password?
+                  </button>
+                )}
+              </div>
+              <Input
+                id="auth-password"
+                type="password"
+                autoComplete={authTab === "signin" ? "current-password" : "new-password"}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="At least 6 characters"
+                minLength={6}
+                required
+              />
+            </div>
+
+            {confirmNotice && (
+              <p className="rounded-lg bg-success-soft px-3 py-2 text-xs text-success">
+                {confirmNotice}
+              </p>
+            )}
+
+            <Button type="submit" variant="secondary" disabled={emailLoading || pendingProvider !== null} className="h-10 w-full gap-2 text-sm font-medium">
+              <Mail className="size-4" />
+              {emailLoading
+                ? "Please wait..."
+                : authTab === "signin"
+                  ? "Sign in with Email"
+                  : "Sign up with Email"}
+            </Button>
+          </form>
+
+          <div className="my-4 flex items-center gap-3">
+            <div className="h-px flex-1 bg-border" />
+            <span className="text-xs text-muted-foreground">or continue with</span>
+            <div className="h-px flex-1 bg-border" />
+          </div>
+
+          <div className="space-y-2.5">
             <Button
               type="button"
               variant="outline"
-              disabled={pendingProvider !== null}
+              disabled={pendingProvider !== null || emailLoading}
               onClick={() => handleOAuth("google")}
               className="h-11 w-full justify-center gap-2.5 rounded-lg border border-google-border bg-google-bg px-3 text-[14px] leading-5 font-medium text-google-text hover:bg-muted/60"
               style={{ fontFamily: "var(--font-google)" }}
@@ -117,7 +281,7 @@ export function AuthGate({ onAuthenticated }: { onAuthenticated?: () => void }) 
             <Button
               type="button"
               variant="outline"
-              disabled={pendingProvider !== null}
+              disabled={pendingProvider !== null || emailLoading}
               onClick={() => handleOAuth("lovable")}
               className="h-11 w-full justify-center gap-2.5 rounded-lg text-[14px] leading-5 font-medium"
             >

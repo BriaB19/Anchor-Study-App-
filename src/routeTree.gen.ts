@@ -12,6 +12,7 @@ import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as DashboardRouteImport } from './routes/dashboard'
 import { Route as PreflightRouteImport } from './routes/preflight'
+import { Route as ResetPasswordRouteImport } from './routes/reset-password'
 import { Route as WorkspaceCourseIdRouteImport } from './routes/workspace.$courseId'
 
 const IndexRoute = IndexRouteImport.update({
@@ -29,6 +30,11 @@ const PreflightRoute = PreflightRouteImport.update({
   path: '/preflight',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ResetPasswordRoute = ResetPasswordRouteImport.update({
+  id: '/reset-password',
+  path: '/reset-password',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const WorkspaceCourseIdRoute = WorkspaceCourseIdRouteImport.update({
   id: '/workspace/$courseId',
   path: '/workspace/$courseId',
@@ -39,12 +45,14 @@ export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/dashboard': typeof DashboardRoute
   '/preflight': typeof PreflightRoute
+  '/reset-password': typeof ResetPasswordRoute
   '/workspace/$courseId': typeof WorkspaceCourseIdRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/dashboard': typeof DashboardRoute
   '/preflight': typeof PreflightRoute
+  '/reset-password': typeof ResetPasswordRoute
   '/workspace/$courseId': typeof WorkspaceCourseIdRoute
 }
 export interface FileRoutesById {
@@ -52,20 +60,38 @@ export interface FileRoutesById {
   '/': typeof IndexRoute
   '/dashboard': typeof DashboardRoute
   '/preflight': typeof PreflightRoute
+  '/reset-password': typeof ResetPasswordRoute
   '/workspace/$courseId': typeof WorkspaceCourseIdRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths: '/' | '/dashboard' | '/preflight' | '/workspace/$courseId'
+  fullPaths:
+    | '/'
+    | '/dashboard'
+    | '/preflight'
+    | '/reset-password'
+    | '/workspace/$courseId'
   fileRoutesByTo: FileRoutesByTo
-  to: '/' | '/dashboard' | '/preflight' | '/workspace/$courseId'
-  id: '__root__' | '/' | '/dashboard' | '/preflight' | '/workspace/$courseId'
+  to:
+    | '/'
+    | '/dashboard'
+    | '/preflight'
+    | '/reset-password'
+    | '/workspace/$courseId'
+  id:
+    | '__root__'
+    | '/'
+    | '/dashboard'
+    | '/preflight'
+    | '/reset-password'
+    | '/workspace/$courseId'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   DashboardRoute: typeof DashboardRoute
   PreflightRoute: typeof PreflightRoute
+  ResetPasswordRoute: typeof ResetPasswordRoute
   WorkspaceCourseIdRoute: typeof WorkspaceCourseIdRoute
 }
 
@@ -92,6 +118,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof PreflightRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/reset-password': {
+      id: '/reset-password'
+      path: '/reset-password'
+      fullPath: '/reset-password'
+      preLoaderRoute: typeof ResetPasswordRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/workspace/$courseId': {
       id: '/workspace/$courseId'
       path: '/workspace/$courseId'
@@ -106,6 +139,7 @@ const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   DashboardRoute: DashboardRoute,
   PreflightRoute: PreflightRoute,
+  ResetPasswordRoute: ResetPasswordRoute,
   WorkspaceCourseIdRoute: WorkspaceCourseIdRoute,
 }
 export const routeTree = rootRouteImport

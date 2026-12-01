@@ -11,6 +11,7 @@ import type {
 export type UrgencyLevel = "overdue" | "critical" | "soon" | "upcoming" | "completed";
 
 const HOUR_MS = 60 * 60 * 1000;
+const MIN_MS = 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
 
 export function getUrgencyLevel(
@@ -43,15 +44,34 @@ export function sortDeadlinesByUrgency(
 
 export function formatCountdown(dueAt: string, now: Date = new Date()): string {
   const diff = new Date(dueAt).getTime() - now.getTime();
-  const absHours = Math.max(1, Math.round(Math.abs(diff) / HOUR_MS));
+  const absMs = Math.abs(diff);
+  const totalMins = Math.max(1, Math.floor(absMs / MIN_MS));
+  const hours = Math.floor(totalMins / 60);
+  const mins = totalMins % 60;
   if (diff < 0) {
-    if (absHours < 24) return `Overdue ${absHours}h`;
-    return `Overdue ${Math.round(absHours / 24)}d`;
+    if (hours < 1) return `Overdue ${mins}m`;
+    if (hours < 24) return mins > 0 ? `Overdue ${hours}h ${mins}m` : `Overdue ${hours}h`;
+    return `Overdue ${Math.round(hours / 24)}d`;
   }
-  if (absHours < 24) return `Due in ${absHours}h`;
-  const days = Math.ceil(diff / DAY_MS);
-  if (days <= 7) return `Due in ${days}d`;
+  if (hours < 1) return `Due in ${mins}m`;
+  if (hours < 24) return mins > 0 ? `Due in ${hours}h ${mins}m` : `Due in ${hours}h`;
+  const days = Math.floor(absMs / DAY_MS);
+  const remHours = hours % 24;
+  if (days <= 7) return remHours > 0 ? `Due in ${days}d ${remHours}h` : `Due in ${days}d`;
   return new Date(dueAt).toLocaleDateString("en-US", { month: "short", day: "numeric" });
+}
+
+export function formatLocalDueDate(dueAtUtc: string): string {
+  const date = new Date(dueAtUtc);
+  if (Number.isNaN(date.getTime())) return "";
+  return new Intl.DateTimeFormat(undefined, {
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    timeZoneName: "short",
+  }).format(date);
 }
 
 export function buildRescuePlan(

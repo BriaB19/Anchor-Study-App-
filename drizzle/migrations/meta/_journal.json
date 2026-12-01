@@ -8,6 +8,13 @@
       "when": 1796094293620,
       "tag": "0000_create_anchorstudy_schema",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1796095605149,
+      "tag": "0001_add_anchorstudy_core_and_canvas_schema",
+      "breakpoints": true
     }
   ]
 }

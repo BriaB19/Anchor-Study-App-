@@ -1,24 +1,36 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import {
+  AlertTriangle,
   ArrowUpRight,
   BookOpen,
   CalendarClock,
+  CalendarSync,
   CheckCircle2,
   ClipboardCheck,
   Clock,
   LifeBuoy,
   Plus,
+  RefreshCw,
   Trash2,
+  X,
 } from "lucide-react";
+import { toast } from "sonner";
 import { AppShell } from "@/components/AppShell";
 import { AuthGate } from "@/components/AuthGate";
+import { ImportCanvasModal } from "@/components/ImportCanvasModal";
 import { AddCourseDialog, AddDeadlineDialog } from "@/components/QuickAddDialogs";
 import { RescueWeekDialog } from "@/components/RescueWeekDialog";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
-import { formatCountdown, getUrgencyLevel, sortDeadlinesByUrgency, type UrgencyLevel } from "@/lib/study-logic";
+import {
+  formatCountdown,
+  formatLocalDueDate,
+  getUrgencyLevel,
+  sortDeadlinesByUrgency,
+  type UrgencyLevel,
+} from "@/lib/study-logic";
 import { useStudy } from "@/lib/study-store";
 import type { AccentTone } from "@/lib/study-types";
 import { cn } from "@/lib/utils";
@@ -65,23 +77,38 @@ function DashboardPage() {
     loadingData,
     toggleDeadline,
     deleteDeadline,
+    resyncSavedCanvasFeeds,
+    dismissDeadlineChanges,
     addDailyTodo,
     toggleDailyTodo,
     deleteDailyTodo,
   } = useStudy();
 
   const [rescueOpen, setRescueOpen] = useState(false);
+  const [canvasModalOpen, setCanvasModalOpen] = useState(false);
+  const [resyncing, setResyncing] = useState(false);
   const [addCourseOpen, setAddCourseOpen] = useState(false);
   const [addDeadlineOpen, setAddDeadlineOpen] = useState(false);
   const [todoTitle, setTodoTitle] = useState("");
   const [todoMinutes, setTodoMinutes] = useState("25");
+  const [now, setNow] = useState(() => new Date());
 
-  const sortedDeadlines = useMemo(() => sortDeadlinesByUrgency(data.deadlines), [data.deadlines]);
+  useEffect(() => {
+    const id = window.setInterval(() => setNow(new Date()), 30_000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  const sortedDeadlines = useMemo(() => sortDeadlinesByUrgency(data.deadlines, now), [data.deadlines, now]);
   const courseById = useMemo(() => new Map(data.courses.map((c) => [c.id, c])), [data.courses]);
+  const hasSavedCanvasFeed = useMemo(() => data.courses.some((c) => Boolean(c.canvasIcsUrl)), [data.courses]);
+  const changedDeadlines = useMemo(
+    () => data.deadlines.filter((d) => d.dueDateChangedAt !== null),
+    [data.deadlines],
+  );
 
   const completedTodos = data.dailyTodos.filter((t) => t.isCompleted).length;
   const urgentCount = sortedDeadlines.filter((d) => {
-    const lvl = getUrgencyLevel(d.dueAt, d.isCompleted);
+    const lvl = getUrgencyLevel(d.dueAt, d.isCompleted, now);
     return lvl === "overdue" || lvl === "critical" || lvl === "soon";
   }).length;
 
@@ -107,9 +134,83 @@ function DashboardPage() {
     await addDailyTodo({ title: clean, estimatedMinutes: validMin });
   }
 
+  async function handleQuickResync() {
+    setResyncing(true);
+    try {
+      const res = await resyncSavedCanvasFeeds();
+      if (!res.ok) {
+        toast.error(res.error ?? "Could not re-sync Canvas feed.");
+        return;
+      }
+      if (res.changes.length > 0) {
+        toast.warning(`Re-sync complete — ${res.changes.length} deadline change(s) detected.`);
+      } else {
+        toast.success(`Canvas feed up to date (${res.importedCount} new).`);
+      }
+    } finally {
+      setResyncing(false);
+    }
+  }
+
   return (
     <AppShell>
       <main className="mx-auto max-w-7xl space-y-8 px-4 py-6 sm:px-6 sm:py-8">
+        {changedDeadlines.length > 0 && (
+          <section
+            role="alert"
+            className="rounded-2xl border border-urgency-soon/40 bg-urgency-soon-soft p-4 sm:p-5"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-start gap-3 min-w-0">
+                <AlertTriangle className="mt-0.5 size-5 shrink-0 text-urgency-soon" />
+                <div className="min-w-0 space-y-2">
+                  <div>
+                    <h2 className="font-display text-lg font-medium text-foreground">
+                      Deadline Changes Detected
+                    </h2>
+                    <p className="text-xs text-muted-foreground">
+                      Canvas re-sync updated {changedDeadlines.length}{" "}
+                      {changedDeadlines.length === 1 ? "assignment due date" : "assignment due dates"}:
+                    </p>
+                  </div>
+                  <ul className="space-y-1">
+                    {changedDeadlines.map((dl) => {
+                      const course = courseById.get(dl.courseId);
+                      return (
+                        <li key={dl.id} className="text-xs text-foreground">
+                          <span className="font-mono font-medium text-muted-foreground mr-1.5">
+                            {course?.code ?? "Course"}
+                          </span>
+                          <span className="font-medium">{dl.title}</span>:{" "}
+                          {dl.previousDueAtUtc && (
+                            <span className="line-through text-muted-foreground mr-1.5">
+                              {formatLocalDueDate(dl.previousDueAtUtc)}
+                            </span>
+                          )}
+                          <span className="font-medium text-urgency-soon">
+                            → {formatLocalDueDate(dl.dueAt)}
+                          </span>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={() => void dismissDeadlineChanges()}
+                aria-label="Dismiss deadline changes alert"
+                className="shrink-0 gap-1 text-xs text-foreground hover:bg-background/60"
+              >
+                <X className="size-3.5" />
+                Dismiss
+              </Button>
+            </div>
+          </section>
+        )}
+
         <section className="flex flex-col gap-4 border-b border-border/80 pb-6 sm:flex-row sm:items-end sm:justify-between">
           <div>
             <p className="text-xs font-medium uppercase tracking-[0.16em] text-muted-foreground">
@@ -127,6 +228,16 @@ function DashboardPage() {
               <LifeBuoy className="size-4" />
               Rescue My Week
             </Button>
+            <Button type="button" variant="outline" onClick={() => setCanvasModalOpen(true)} className="gap-1.5">
+              <CalendarSync className="size-4" />
+              Import Canvas Calendar
+            </Button>
+            {hasSavedCanvasFeed && (
+              <Button type="button" variant="outline" disabled={resyncing} onClick={() => void handleQuickResync()} className="gap-1.5">
+                <RefreshCw className={cn("size-3.5", resyncing && "animate-spin")} />
+                Re-Sync
+              </Button>
+            )}
             <Button type="button" variant="outline" onClick={() => setAddDeadlineOpen(true)} disabled={data.courses.length === 0} className="gap-1.5">
               <Plus className="size-4" />
               Deadline
@@ -160,8 +271,9 @@ function DashboardPage() {
                   <ul className="divide-y divide-border/70">
                     {sortedDeadlines.map((dl) => {
                       const course = courseById.get(dl.courseId);
-                      const urgency = getUrgencyLevel(dl.dueAt, dl.isCompleted);
-                      const countdown = dl.isCompleted ? "Completed" : formatCountdown(dl.dueAt);
+                      const urgency = getUrgencyLevel(dl.dueAt, dl.isCompleted, now);
+                      const countdown = dl.isCompleted ? "Completed" : formatCountdown(dl.dueAt, now);
+                      const localDue = formatLocalDueDate(dl.dueAt);
 
                       return (
                         <li key={dl.id} className="group flex flex-col gap-3 py-3.5 sm:flex-row sm:items-center sm:justify-between">
@@ -180,10 +292,17 @@ function DashboardPage() {
                                     {course.code}
                                   </span>
                                 )}
-                                <span className={cn("rounded-full px-2 py-0.5 font-mono text-[11px] font-medium", URGENCY_STYLES[urgency])}>
+                                <span className={cn("rounded-full px-2 py-0.5 font-mono text-[11px] font-medium tabular-nums", URGENCY_STYLES[urgency])}>
                                   {countdown}
                                 </span>
-                                <span className="text-[11px] capitalize text-muted-foreground">{dl.kind}</span>
+                                <span className="text-[11px] capitalize text-muted-foreground">
+                                  {dl.isExam ? "Exam" : dl.kind}
+                                </span>
+                                {dl.gradeWeight > 0 && (
+                                  <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+                                    {dl.gradeWeight}%
+                                  </span>
+                                )}
                               </div>
                               <Link
                                 to="/workspace/$courseId"
@@ -197,6 +316,9 @@ function DashboardPage() {
                                 <span className="truncate">{dl.title}</span>
                                 <ArrowUpRight className="size-3.5 shrink-0 opacity-60" />
                               </Link>
+                              {localDue && (
+                                <p className="mt-0.5 text-[11px] text-muted-foreground">{localDue}</p>
+                              )}
                             </div>
                           </div>
 
@@ -423,6 +545,7 @@ function DashboardPage() {
       </main>
 
       <RescueWeekDialog open={rescueOpen} onOpenChange={setRescueOpen} />
+      <ImportCanvasModal open={canvasModalOpen} onOpenChange={setCanvasModalOpen} />
       <AddCourseDialog open={addCourseOpen} onOpenChange={setAddCourseOpen} />
       <AddDeadlineDialog open={addDeadlineOpen} onOpenChange={setAddDeadlineOpen} courses={data.courses} />
     </AppShell>

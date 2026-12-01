@@ -1,17 +1,22 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { User } from "@supabase/supabase-js";
+import { useServerFn } from "@tanstack/react-start";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import type { Json } from "@/integrations/supabase/types";
+import { syncCanvasCalendarFn, type CanvasSyncResult, type SyncedDeadlineChange } from "./canvas-sync.functions";
 import { createDemoStudyData } from "./demo-data";
+import { createSampleCanvasIcs, matchCourseByHint, parseIcsEvents } from "./ics-parser";
 import type {
   AccentTone,
+  AssignmentStatus,
   Course,
   DailyTodo,
   Deadline,
   DeadlineKind,
   ExamTopic,
+  PomodoroSession,
   PreflightSubmission,
   RubricCriterion,
   StudyData,
@@ -22,6 +27,7 @@ import type {
 
 const DEMO_KEY = "anchorstudy_demo_active_v1";
 const DEMO_DATA_KEY = "anchorstudy_demo_data_v1";
+const STORAGE_BUCKET = "assignment-files";
 
 const EMPTY_DATA: StudyData = {
   courses: [],
@@ -31,6 +37,7 @@ const EMPTY_DATA: StudyData = {
   deadlines: [],
   dailyTodos: [],
   preflights: [],
+  pomodoroSessions: [],
 };
 
 export type StudyMode = "loading" | "auth" | "demo" | "signed-out";
@@ -53,9 +60,22 @@ interface StudyContextValue {
   addTopicFile: (input: { topicId: string; name: string; fileType: TopicFileType; file?: File; externalUrl?: string }) => Promise<void>;
   deleteTopicFile: (fileId: string) => Promise<void>;
   openTopicFile: (file: TopicFile) => Promise<void>;
-  addDeadline: (input: { courseId: string; topicId?: string | null; title: string; kind: DeadlineKind; dueAt: string; estimatedMinutes: number }) => Promise<void>;
+  addDeadline: (input: {
+    courseId: string;
+    topicId?: string | null;
+    title: string;
+    kind: DeadlineKind;
+    dueAt: string;
+    gradeWeight?: number;
+    isExam?: boolean;
+    estimatedMinutes: number;
+  }) => Promise<void>;
   toggleDeadline: (deadlineId: string) => Promise<void>;
   deleteDeadline: (deadlineId: string) => Promise<void>;
+  syncCanvasCalendar: (input: { icsUrl: string; defaultCourseId?: string | null; demoShift?: boolean }) => Promise<CanvasSyncResult>;
+  resyncSavedCanvasFeeds: () => Promise<CanvasSyncResult>;
+  dismissDeadlineChanges: () => Promise<void>;
+  logPomodoroSession: (input: { subtopicId: string | null; plannedMinutes: number; actualMinutes: number; microGoal: string; completed: boolean }) => Promise<void>;
   addDailyTodo: (input: { title: string; courseId?: string | null; estimatedMinutes?: number; isRescued?: boolean }) => Promise<void>;
   addBulkTodos: (items: Array<{ title: string; courseId?: string | null; estimatedMinutes: number; isRescued: boolean }>) => Promise<void>;
   toggleDailyTodo: (todoId: string) => Promise<void>;
@@ -105,6 +125,7 @@ async function extractReadableText(file: File): Promise<string> {
 
 export function StudyProvider({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient();
+  const runCanvasSync = useServerFn(syncCanvasCalendarFn);
   const [mode, setMode] = useState<StudyMode>("loading");
   const [user, setUser] = useState<User | null>(null);
   const [data, setData] = useState<StudyData>(EMPTY_DATA);
@@ -124,65 +145,86 @@ export function StudyProvider({ children }: { children: ReactNode }) {
     setLoadingData(true);
     setDataReady(false);
     try {
-      const [coursesRes, topicsRes, subsRes, filesRes, deadlinesRes, todosRes, preflightsRes] =
+      const [coursesRes, topicsRes, notesRes, subsRes, filesRes, assignmentsRes, todosRes, preflightsRes, sessionsRes] =
         await Promise.all([
           supabase.from("courses").select("*").order("created_at", { ascending: true }).limit(50),
-          supabase.from("exam_topics").select("*").order("sort_order", { ascending: true }).limit(200),
+          supabase.from("topics").select("*").order("order_index", { ascending: true }).limit(200),
+          supabase.from("notes").select("*").limit(200),
           supabase.from("subtopics").select("*").order("sort_order", { ascending: true }).limit(500),
-          supabase.from("topic_files").select("*").order("created_at", { ascending: false }).limit(200),
-          supabase.from("deadlines").select("*").order("due_at", { ascending: true }).limit(100),
+          supabase.from("files").select("*").order("created_at", { ascending: false }).limit(200),
+          supabase.from("assignments").select("*").order("due_at_utc", { ascending: true }).limit(200),
           supabase.from("daily_todos").select("*").order("created_at", { ascending: true }).limit(100),
           supabase.from("preflight_submissions").select("*").order("updated_at", { ascending: false }).limit(50),
+          supabase.from("pomodoro_sessions").select("*").order("created_at", { ascending: false }).limit(100),
         ]);
+
+      const noteByTopic = new Map(
+        (notesRes.data ?? []).map((n) => [n.topic_id, { markdown: n.content_markdown, updatedAt: n.updated_at }]),
+      );
 
       setData({
         courses: (coursesRes.data ?? []).map((r) => ({
           id: r.id,
           code: r.code,
-          title: r.title,
+          title: r.name || r.title,
           instructor: r.instructor,
-          accentTone: (["cobalt", "sage", "amber", "plum"].includes(r.accent_tone)
-            ? r.accent_tone
+          accentTone: (["cobalt", "sage", "amber", "plum"].includes(r.color || r.accent_tone)
+            ? r.color || r.accent_tone
             : "cobalt") as AccentTone,
+          canvasIcsUrl: r.canvas_ics_url,
           createdAt: r.created_at,
         })),
-        topics: (topicsRes.data ?? []).map((r) => ({
-          id: r.id,
-          courseId: r.course_id,
-          title: r.title,
-          examDate: r.exam_date,
-          sortOrder: r.sort_order,
-          notesMarkdown: r.notes_markdown,
-          updatedAt: r.updated_at,
-        })),
+        topics: (topicsRes.data ?? []).map((r) => {
+          const note = noteByTopic.get(r.id);
+          return {
+            id: r.id,
+            courseId: r.course_id,
+            title: r.title,
+            examDate: null,
+            sortOrder: r.order_index,
+            notesMarkdown: note?.markdown ?? "",
+            updatedAt: note?.updatedAt ?? r.created_at,
+          };
+        }),
         subtopics: (subsRes.data ?? []).map((r) => ({
           id: r.id,
           topicId: r.topic_id,
           title: r.title,
-          isCompleted: r.is_completed,
+          isCompleted: r.is_mastered || r.is_completed,
+          nextReviewAtUtc: r.next_review_at_utc,
           sortOrder: r.sort_order,
         })),
-        topicFiles: (filesRes.data ?? []).map((r) => ({
-          id: r.id,
-          topicId: r.topic_id,
-          name: r.name,
-          fileType: (["pdf", "slides", "notes", "link", "file"].includes(r.file_type)
-            ? r.file_type
-            : "file") as TopicFileType,
-          storagePath: r.storage_path,
-          externalUrl: r.external_url,
-          fileSizeBytes: r.file_size_bytes,
-          createdAt: r.created_at,
-        })),
-        deadlines: (deadlinesRes.data ?? []).map((r) => ({
+        topicFiles: (filesRes.data ?? []).map((r) => {
+          const isExternal = /^https?:\/\//i.test(r.storage_url);
+          return {
+            id: r.id,
+            topicId: r.topic_id,
+            assignmentId: r.assignment_id,
+            name: r.file_name,
+            fileType: (["pdf", "slides", "notes", "link", "file"].includes(r.file_type)
+              ? r.file_type
+              : "file") as TopicFileType,
+            storagePath: isExternal ? null : r.storage_url || null,
+            externalUrl: isExternal ? r.storage_url : null,
+            fileSizeBytes: r.file_size_bytes,
+            createdAt: r.created_at,
+          };
+        }),
+        deadlines: (assignmentsRes.data ?? []).map((r) => ({
           id: r.id,
           courseId: r.course_id,
-          topicId: r.topic_id,
+          topicId: null,
           title: r.title,
-          kind: (["exam", "assignment", "lab", "reading"].includes(r.kind) ? r.kind : "assignment") as DeadlineKind,
-          dueAt: r.due_at,
+          kind: r.is_exam ? "exam" : "assignment",
+          dueAt: r.due_at_utc,
+          gradeWeight: Number(r.grade_weight ?? 0),
+          status: (["todo", "in_progress", "completed"].includes(r.status) ? r.status : "todo") as AssignmentStatus,
+          isExam: r.is_exam,
+          externalUid: r.external_uid,
+          previousDueAtUtc: r.previous_due_at_utc,
+          dueDateChangedAt: r.due_date_changed_at,
           estimatedMinutes: r.estimated_minutes,
-          isCompleted: r.is_completed,
+          isCompleted: r.status === "completed",
         })),
         dailyTodos: (todosRes.data ?? []).map((r) => ({
           id: r.id,
@@ -206,6 +248,15 @@ export function StudyProvider({ children }: { children: ReactNode }) {
           rubricText: r.rubric_text,
           checklist: parseChecklist(r.checklist),
           updatedAt: r.updated_at,
+        })),
+        pomodoroSessions: (sessionsRes.data ?? []).map((r) => ({
+          id: r.id,
+          subtopicId: r.subtopic_id,
+          plannedMinutes: r.planned_minutes,
+          actualMinutes: r.actual_minutes,
+          microGoal: r.micro_goal,
+          completed: r.completed,
+          createdAt: r.created_at,
         })),
       });
     } catch {
@@ -308,6 +359,7 @@ export function StudyProvider({ children }: { children: ReactNode }) {
           title,
           instructor: input.instructor.trim(),
           accentTone: input.accentTone,
+          canvasIcsUrl: null,
           createdAt: new Date().toISOString(),
         };
         const starterTopic: ExamTopic = {
@@ -329,8 +381,10 @@ export function StudyProvider({ children }: { children: ReactNode }) {
           user_id: user.id,
           code,
           title,
+          name: title,
           instructor: input.instructor.trim(),
           accent_tone: input.accentTone,
+          color: input.accentTone,
         })
         .select()
         .single();
@@ -341,22 +395,30 @@ export function StudyProvider({ children }: { children: ReactNode }) {
       const course: Course = {
         id: row.id,
         code: row.code,
-        title: row.title,
+        title: row.name || row.title,
         instructor: row.instructor,
         accentTone: input.accentTone,
+        canvasIcsUrl: row.canvas_ics_url,
         createdAt: row.created_at,
       };
+      const starterMarkdown = `# ${code} — Unit 1 Foundations\n\nStart capturing key concepts and recall questions here.`;
       const { data: topicRow } = await supabase
-        .from("exam_topics")
+        .from("topics")
         .insert({
           user_id: user.id,
           course_id: row.id,
           title: "Unit 1 Foundations",
-          sort_order: 0,
-          notes_markdown: `# ${code} — Unit 1 Foundations\n\nStart capturing key concepts and recall questions here.`,
+          order_index: 0,
         })
         .select()
         .single();
+      if (topicRow) {
+        await supabase.from("notes").insert({
+          user_id: user.id,
+          topic_id: topicRow.id,
+          content_markdown: starterMarkdown,
+        });
+      }
       setData((prev) => ({
         ...prev,
         courses: [...prev.courses, course],
@@ -367,10 +429,10 @@ export function StudyProvider({ children }: { children: ReactNode }) {
                 id: topicRow.id,
                 courseId: topicRow.course_id,
                 title: topicRow.title,
-                examDate: topicRow.exam_date,
-                sortOrder: topicRow.sort_order,
-                notesMarkdown: topicRow.notes_markdown,
-                updatedAt: topicRow.updated_at,
+                examDate: null,
+                sortOrder: topicRow.order_index,
+                notesMarkdown: starterMarkdown,
+                updatedAt: topicRow.created_at,
               },
             ]
           : prev.topics,
@@ -399,15 +461,14 @@ export function StudyProvider({ children }: { children: ReactNode }) {
         return topic;
       }
       if (!user) return null;
+      const initialMd = `# ${cleanTitle}\n\n`;
       const { data: row, error } = await supabase
-        .from("exam_topics")
+        .from("topics")
         .insert({
           user_id: user.id,
           course_id: courseId,
           title: cleanTitle,
-          exam_date: examDate ?? null,
-          sort_order: sortOrder,
-          notes_markdown: `# ${cleanTitle}\n\n`,
+          order_index: sortOrder,
         })
         .select()
         .single();
@@ -415,14 +476,19 @@ export function StudyProvider({ children }: { children: ReactNode }) {
         toast.error("Could not add exam topic.");
         return null;
       }
+      await supabase.from("notes").insert({
+        user_id: user.id,
+        topic_id: row.id,
+        content_markdown: initialMd,
+      });
       const topic: ExamTopic = {
         id: row.id,
         courseId: row.course_id,
         title: row.title,
-        examDate: row.exam_date,
-        sortOrder: row.sort_order,
-        notesMarkdown: row.notes_markdown,
-        updatedAt: row.updated_at,
+        examDate: examDate ?? null,
+        sortOrder: row.order_index,
+        notesMarkdown: initialMd,
+        updatedAt: row.created_at,
       };
       setData((prev) => ({ ...prev, topics: [...prev.topics, topic] }));
       return topic;
@@ -440,17 +506,20 @@ export function StudyProvider({ children }: { children: ReactNode }) {
         });
         return;
       }
+      if (!user) return;
       setData((prev) => ({
         ...prev,
         topics: prev.topics.map((t) => (t.id === topicId ? { ...t, notesMarkdown, updatedAt } : t)),
       }));
       const { error } = await supabase
-        .from("exam_topics")
-        .update({ notes_markdown: notesMarkdown, updated_at: updatedAt })
-        .eq("id", topicId);
+        .from("notes")
+        .upsert(
+          { user_id: user.id, topic_id: topicId, content_markdown: notesMarkdown, updated_at: updatedAt },
+          { onConflict: "topic_id" },
+        );
       if (error) toast.error("Could not save notes.");
     },
-    [data, mode, persistDemo],
+    [data, mode, persistDemo, user],
   );
 
   const addSubtopic = useCallback(
@@ -464,6 +533,7 @@ export function StudyProvider({ children }: { children: ReactNode }) {
           topicId,
           title: clean,
           isCompleted: false,
+          nextReviewAtUtc: null,
           sortOrder,
         };
         persistDemo({ ...data, subtopics: [...data.subtopics, sub] });
@@ -472,7 +542,7 @@ export function StudyProvider({ children }: { children: ReactNode }) {
       if (!user) return;
       const { data: row, error } = await supabase
         .from("subtopics")
-        .insert({ user_id: user.id, topic_id: topicId, title: clean, sort_order: sortOrder })
+        .insert({ user_id: user.id, topic_id: topicId, title: clean, is_mastered: false, sort_order: sortOrder })
         .select()
         .single();
       if (error || !row) {
@@ -483,7 +553,14 @@ export function StudyProvider({ children }: { children: ReactNode }) {
         ...prev,
         subtopics: [
           ...prev.subtopics,
-          { id: row.id, topicId: row.topic_id, title: row.title, isCompleted: row.is_completed, sortOrder: row.sort_order },
+          {
+            id: row.id,
+            topicId: row.topic_id,
+            title: row.title,
+            isCompleted: row.is_mastered || row.is_completed,
+            nextReviewAtUtc: row.next_review_at_utc,
+            sortOrder: row.sort_order,
+          },
         ],
       }));
     },
@@ -495,18 +572,26 @@ export function StudyProvider({ children }: { children: ReactNode }) {
       const target = data.subtopics.find((s) => s.id === subtopicId);
       if (!target) return;
       const nextVal = !target.isCompleted;
+      const nextReview = nextVal ? new Date(Date.now() + 3 * 24 * 3600 * 1000).toISOString() : null;
       if (mode === "demo") {
         persistDemo({
           ...data,
-          subtopics: data.subtopics.map((s) => (s.id === subtopicId ? { ...s, isCompleted: nextVal } : s)),
+          subtopics: data.subtopics.map((s) =>
+            s.id === subtopicId ? { ...s, isCompleted: nextVal, nextReviewAtUtc: nextReview } : s,
+          ),
         });
         return;
       }
       setData((prev) => ({
         ...prev,
-        subtopics: prev.subtopics.map((s) => (s.id === subtopicId ? { ...s, isCompleted: nextVal } : s)),
+        subtopics: prev.subtopics.map((s) =>
+          s.id === subtopicId ? { ...s, isCompleted: nextVal, nextReviewAtUtc: nextReview } : s,
+        ),
       }));
-      const { error } = await supabase.from("subtopics").update({ is_completed: nextVal }).eq("id", subtopicId);
+      const { error } = await supabase
+        .from("subtopics")
+        .update({ is_completed: nextVal, is_mastered: nextVal, next_review_at_utc: nextReview })
+        .eq("id", subtopicId);
       if (error) toast.error("Could not update subtopic.");
     },
     [data, mode, persistDemo],
@@ -533,6 +618,7 @@ export function StudyProvider({ children }: { children: ReactNode }) {
         const entry: TopicFile = {
           id: `f-${crypto.randomUUID().slice(0, 8)}`,
           topicId,
+          assignmentId: null,
           name: cleanName,
           fileType,
           storagePath: null,
@@ -549,22 +635,22 @@ export function StudyProvider({ children }: { children: ReactNode }) {
       if (file) {
         const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_");
         const path = `${user.id}/topics/${topicId}/${Date.now()}-${safeName}`;
-        const { error: uploadErr } = await supabase.storage.from("study-files").upload(path, file);
+        const { error: uploadErr } = await supabase.storage.from(STORAGE_BUCKET).upload(path, file);
         if (uploadErr) {
           toast.error("File upload failed.");
           return;
         }
         storagePath = path;
       }
+      const storedUrl = storagePath ?? externalUrl?.trim() ?? "";
       const { data: row, error } = await supabase
-        .from("topic_files")
+        .from("files")
         .insert({
           user_id: user.id,
           topic_id: topicId,
-          name: cleanName,
+          file_name: cleanName,
           file_type: fileType,
-          storage_path: storagePath,
-          external_url: externalUrl?.trim() || null,
+          storage_url: storedUrl,
           file_size_bytes: file ? file.size : null,
         })
         .select()
@@ -579,10 +665,11 @@ export function StudyProvider({ children }: { children: ReactNode }) {
           {
             id: row.id,
             topicId: row.topic_id,
-            name: row.name,
+            assignmentId: row.assignment_id,
+            name: row.file_name,
             fileType,
-            storagePath: row.storage_path,
-            externalUrl: row.external_url,
+            storagePath,
+            externalUrl: storagePath ? null : externalUrl?.trim() || null,
             fileSizeBytes: row.file_size_bytes,
             createdAt: row.created_at,
           },
@@ -603,9 +690,9 @@ export function StudyProvider({ children }: { children: ReactNode }) {
       }
       setData((prev) => ({ ...prev, topicFiles: prev.topicFiles.filter((f) => f.id !== fileId) }));
       if (target?.storagePath) {
-        await supabase.storage.from("study-files").remove([target.storagePath]);
+        await supabase.storage.from(STORAGE_BUCKET).remove([target.storagePath]);
       }
-      const { error } = await supabase.from("topic_files").delete().eq("id", fileId);
+      const { error } = await supabase.from("files").delete().eq("id", fileId);
       if (error) toast.error("Could not remove file.");
     },
     [data, mode, persistDemo],
@@ -613,7 +700,7 @@ export function StudyProvider({ children }: { children: ReactNode }) {
 
   const openTopicFile = useCallback(async (file: TopicFile) => {
     if (file.storagePath) {
-      const { data: signed, error } = await supabase.storage.from("study-files").createSignedUrl(file.storagePath, 300);
+      const { data: signed, error } = await supabase.storage.from(STORAGE_BUCKET).createSignedUrl(file.storagePath, 300);
       if (error || !signed?.signedUrl) {
         toast.error("Could not open stored file.");
         return;
@@ -629,9 +716,10 @@ export function StudyProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const addDeadline: StudyContextValue["addDeadline"] = useCallback(
-    async ({ courseId, topicId, title, kind, dueAt, estimatedMinutes }) => {
+    async ({ courseId, topicId, title, kind, dueAt, gradeWeight = 10, isExam, estimatedMinutes }) => {
       const cleanTitle = title.trim();
       if (!cleanTitle) return;
+      const examFlag = isExam ?? kind === "exam";
       if (mode === "demo") {
         const entry: Deadline = {
           id: `d-${crypto.randomUUID().slice(0, 8)}`,
@@ -640,6 +728,12 @@ export function StudyProvider({ children }: { children: ReactNode }) {
           title: cleanTitle,
           kind,
           dueAt,
+          gradeWeight: Math.max(0, Math.min(100, gradeWeight)),
+          status: "todo",
+          isExam: examFlag,
+          externalUid: null,
+          previousDueAtUtc: null,
+          dueDateChangedAt: null,
           estimatedMinutes: Math.max(10, estimatedMinutes),
           isCompleted: false,
         };
@@ -648,14 +742,15 @@ export function StudyProvider({ children }: { children: ReactNode }) {
       }
       if (!user) return;
       const { data: row, error } = await supabase
-        .from("deadlines")
+        .from("assignments")
         .insert({
           user_id: user.id,
           course_id: courseId,
-          topic_id: topicId ?? null,
           title: cleanTitle,
-          kind,
-          due_at: dueAt,
+          due_at_utc: dueAt,
+          grade_weight: Math.max(0, Math.min(100, gradeWeight)),
+          status: "todo",
+          is_exam: examFlag,
           estimated_minutes: Math.max(10, estimatedMinutes),
         })
         .select()
@@ -671,12 +766,18 @@ export function StudyProvider({ children }: { children: ReactNode }) {
           {
             id: row.id,
             courseId: row.course_id,
-            topicId: row.topic_id,
+            topicId: topicId ?? null,
             title: row.title,
-            kind,
-            dueAt: row.due_at,
+            kind: row.is_exam ? "exam" : kind,
+            dueAt: row.due_at_utc,
+            gradeWeight: Number(row.grade_weight ?? 0),
+            status: "todo",
+            isExam: row.is_exam,
+            externalUid: row.external_uid,
+            previousDueAtUtc: row.previous_due_at_utc,
+            dueDateChangedAt: row.due_date_changed_at,
             estimatedMinutes: row.estimated_minutes,
-            isCompleted: row.is_completed,
+            isCompleted: false,
           },
         ],
       }));
@@ -689,18 +790,23 @@ export function StudyProvider({ children }: { children: ReactNode }) {
       const target = data.deadlines.find((d) => d.id === deadlineId);
       if (!target) return;
       const nextVal = !target.isCompleted;
+      const nextStatus: AssignmentStatus = nextVal ? "completed" : "todo";
       if (mode === "demo") {
         persistDemo({
           ...data,
-          deadlines: data.deadlines.map((d) => (d.id === deadlineId ? { ...d, isCompleted: nextVal } : d)),
+          deadlines: data.deadlines.map((d) =>
+            d.id === deadlineId ? { ...d, isCompleted: nextVal, status: nextStatus } : d,
+          ),
         });
         return;
       }
       setData((prev) => ({
         ...prev,
-        deadlines: prev.deadlines.map((d) => (d.id === deadlineId ? { ...d, isCompleted: nextVal } : d)),
+        deadlines: prev.deadlines.map((d) =>
+          d.id === deadlineId ? { ...d, isCompleted: nextVal, status: nextStatus } : d,
+        ),
       }));
-      const { error } = await supabase.from("deadlines").update({ is_completed: nextVal }).eq("id", deadlineId);
+      const { error } = await supabase.from("assignments").update({ status: nextStatus }).eq("id", deadlineId);
       if (error) toast.error("Could not update deadline.");
     },
     [data, mode, persistDemo],
@@ -713,10 +819,187 @@ export function StudyProvider({ children }: { children: ReactNode }) {
         return;
       }
       setData((prev) => ({ ...prev, deadlines: prev.deadlines.filter((d) => d.id !== deadlineId) }));
-      const { error } = await supabase.from("deadlines").delete().eq("id", deadlineId);
+      const { error } = await supabase.from("assignments").delete().eq("id", deadlineId);
       if (error) toast.error("Could not delete deadline.");
     },
     [data, mode, persistDemo],
+  );
+
+  const syncCanvasCalendar: StudyContextValue["syncCanvasCalendar"] = useCallback(
+    async ({ icsUrl, defaultCourseId, demoShift = false }) => {
+      if (mode === "demo") {
+        const sampleIcs = createSampleCanvasIcs(demoShift);
+        const events = parseIcsEvents(sampleIcs);
+        const nextCourses = [...data.courses];
+        const nextDeadlines = [...data.deadlines];
+        let importedCount = 0;
+        let updatedCount = 0;
+        const changes: SyncedDeadlineChange[] = [];
+        const nowIso = new Date().toISOString();
+        const savedUrl = icsUrl.trim() || "https://canvas.demo.edu/feeds/calendars/user_anchorstudy.ics";
+
+        for (const ev of events) {
+          let cid = matchCourseByHint(
+            ev.courseHint,
+            nextCourses.map((c) => ({ id: c.id, code: c.code, name: c.title })),
+          );
+          if (!cid) cid = defaultCourseId || nextCourses[0]?.id || null;
+          if (!cid) continue;
+          const courseIdx = nextCourses.findIndex((c) => c.id === cid);
+          if (courseIdx >= 0 && nextCourses[courseIdx]) {
+            nextCourses[courseIdx] = { ...nextCourses[courseIdx]!, canvasIcsUrl: savedUrl };
+          }
+          const existingIdx = nextDeadlines.findIndex(
+            (d) => d.externalUid === ev.uid || (d.courseId === cid && d.title.toLowerCase() === ev.title.toLowerCase()),
+          );
+          if (existingIdx >= 0) {
+            const existing = nextDeadlines[existingIdx]!;
+            if (Math.abs(Date.parse(existing.dueAt) - Date.parse(ev.dueAtUtc)) > 60_000) {
+              nextDeadlines[existingIdx] = {
+                ...existing,
+                previousDueAtUtc: existing.dueAt,
+                dueAt: ev.dueAtUtc,
+                dueDateChangedAt: nowIso,
+                externalUid: ev.uid,
+              };
+              updatedCount += 1;
+              changes.push({
+                assignmentId: existing.id,
+                title: existing.title,
+                courseName: nextCourses[courseIdx]?.title ?? "Course",
+                previousDueAtUtc: existing.dueAt,
+                newDueAtUtc: ev.dueAtUtc,
+              });
+            }
+          } else {
+            nextDeadlines.push({
+              id: `d-${crypto.randomUUID().slice(0, 8)}`,
+              courseId: cid,
+              topicId: data.topics.find((t) => t.courseId === cid)?.id ?? null,
+              title: ev.title,
+              kind: ev.isExam ? "exam" : "assignment",
+              dueAt: ev.dueAtUtc,
+              gradeWeight: ev.isExam ? 15 : 10,
+              status: "todo",
+              isExam: ev.isExam,
+              externalUid: ev.uid,
+              previousDueAtUtc: null,
+              dueDateChangedAt: null,
+              estimatedMinutes: ev.isExam ? 90 : 60,
+              isCompleted: false,
+            });
+            importedCount += 1;
+          }
+        }
+        persistDemo({ ...data, courses: nextCourses, deadlines: nextDeadlines });
+        return { ok: true, importedCount, updatedCount, coursesCreated: 0, totalEvents: events.length, changes };
+      }
+
+      const res = await runCanvasSync({ data: { icsUrl, defaultCourseId: defaultCourseId ?? null } });
+      if (res.ok) {
+        await loadCloudData();
+      }
+      return res;
+    },
+    [data, loadCloudData, mode, persistDemo, runCanvasSync],
+  );
+
+  const resyncSavedCanvasFeeds = useCallback(async (): Promise<CanvasSyncResult> => {
+    const feedUrls = Array.from(
+      new Set(data.courses.map((c) => c.canvasIcsUrl).filter((u): u is string => Boolean(u))),
+    );
+    if (feedUrls.length === 0) {
+      return { ok: false, error: "No Canvas calendar feed URL saved yet.", importedCount: 0, updatedCount: 0, coursesCreated: 0, totalEvents: 0, changes: [] };
+    }
+    if (mode === "demo") {
+      return syncCanvasCalendar({ icsUrl: feedUrls[0]!, demoShift: true });
+    }
+    let importedCount = 0;
+    let updatedCount = 0;
+    let coursesCreated = 0;
+    let totalEvents = 0;
+    const changes: SyncedDeadlineChange[] = [];
+    for (const url of feedUrls) {
+      const res = await runCanvasSync({ data: { icsUrl: url } });
+      if (!res.ok) return res;
+      importedCount += res.importedCount;
+      updatedCount += res.updatedCount;
+      coursesCreated += res.coursesCreated;
+      totalEvents += res.totalEvents;
+      changes.push(...res.changes);
+    }
+    await loadCloudData();
+    return { ok: true, importedCount, updatedCount, coursesCreated, totalEvents, changes };
+  }, [data.courses, loadCloudData, mode, runCanvasSync, syncCanvasCalendar]);
+
+  const dismissDeadlineChanges = useCallback(async () => {
+    const changedIds = data.deadlines.filter((d) => d.dueDateChangedAt !== null).map((d) => d.id);
+    if (changedIds.length === 0) return;
+    if (mode === "demo") {
+      persistDemo({
+        ...data,
+        deadlines: data.deadlines.map((d) => ({ ...d, dueDateChangedAt: null, previousDueAtUtc: null })),
+      });
+      return;
+    }
+    setData((prev) => ({
+      ...prev,
+      deadlines: prev.deadlines.map((d) => ({ ...d, dueDateChangedAt: null, previousDueAtUtc: null })),
+    }));
+    const { error } = await supabase
+      .from("assignments")
+      .update({ due_date_changed_at: null, previous_due_at_utc: null })
+      .in("id", changedIds);
+    if (error) toast.error("Could not dismiss alert.");
+  }, [data, mode, persistDemo]);
+
+  const logPomodoroSession: StudyContextValue["logPomodoroSession"] = useCallback(
+    async ({ subtopicId, plannedMinutes, actualMinutes, microGoal, completed }) => {
+      const cleanGoal = microGoal.trim();
+      if (mode === "demo") {
+        const entry: PomodoroSession = {
+          id: `ps-${crypto.randomUUID().slice(0, 8)}`,
+          subtopicId,
+          plannedMinutes,
+          actualMinutes,
+          microGoal: cleanGoal,
+          completed,
+          createdAt: new Date().toISOString(),
+        };
+        persistDemo({ ...data, pomodoroSessions: [entry, ...data.pomodoroSessions] });
+        return;
+      }
+      if (!user) return;
+      const { data: row, error } = await supabase
+        .from("pomodoro_sessions")
+        .insert({
+          user_id: user.id,
+          subtopic_id: subtopicId,
+          planned_minutes: plannedMinutes,
+          actual_minutes: actualMinutes,
+          micro_goal: cleanGoal,
+          completed,
+        })
+        .select()
+        .single();
+      if (error || !row) return;
+      setData((prev) => ({
+        ...prev,
+        pomodoroSessions: [
+          {
+            id: row.id,
+            subtopicId: row.subtopic_id,
+            plannedMinutes: row.planned_minutes,
+            actualMinutes: row.actual_minutes,
+            microGoal: row.micro_goal,
+            completed: row.completed,
+            createdAt: row.created_at,
+          },
+          ...prev.pomodoroSessions,
+        ],
+      }));
+    },
+    [data, mode, persistDemo, user],
   );
 
   const addDailyTodo: StudyContextValue["addDailyTodo"] = useCallback(
@@ -865,7 +1148,7 @@ export function StudyProvider({ children }: { children: ReactNode }) {
       }
       const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_");
       const path = `${user.id}/preflight/${kind}-${Date.now()}-${safeName}`;
-      const { error } = await supabase.storage.from("study-files").upload(path, file);
+      const { error } = await supabase.storage.from(STORAGE_BUCKET).upload(path, file);
       if (error) {
         toast.error("File upload failed.");
         return { fileName: file.name, storagePath: null, extractedText };
@@ -958,6 +1241,10 @@ export function StudyProvider({ children }: { children: ReactNode }) {
       addDeadline,
       toggleDeadline,
       deleteDeadline,
+      syncCanvasCalendar,
+      resyncSavedCanvasFeeds,
+      dismissDeadlineChanges,
+      logPomodoroSession,
       addDailyTodo,
       addBulkTodos,
       toggleDailyTodo,
@@ -969,6 +1256,7 @@ export function StudyProvider({ children }: { children: ReactNode }) {
       mode, user, data, loadingData, dataReady, enterDemoMode, exitDemoMode, signOut,
       addCourse, addTopic, updateTopicNotes, addSubtopic, toggleSubtopic, deleteSubtopic,
       addTopicFile, deleteTopicFile, openTopicFile, addDeadline, toggleDeadline, deleteDeadline,
+      syncCanvasCalendar, resyncSavedCanvasFeeds, dismissDeadlineChanges, logPomodoroSession,
       addDailyTodo, addBulkTodos, toggleDailyTodo, deleteDailyTodo, upsertPreflight, uploadPreflightFile,
     ],
   );

@@ -62,6 +62,17 @@ function WorkspacePage() {
     return courseTopics[0] ?? null;
   }, [courseTopics, topicParam]);
 
+  const activeSubtopicId = useMemo(() => {
+    if (!activeTopic) return null;
+    const topicSubs = data.subtopics.filter((s) => s.topicId === activeTopic.id);
+    return topicSubs.find((s) => !s.isCompleted)?.id ?? topicSubs[0]?.id ?? null;
+  }, [activeTopic, data.subtopics]);
+
+  const persistedSessionsCount = useMemo(
+    () => data.pomodoroSessions.filter((s) => s.completed).length,
+    [data.pomodoroSessions],
+  );
+
   useEffect(() => {
     if (course && course.id !== courseId) {
       void navigate({
@@ -154,7 +165,11 @@ function WorkspacePage() {
           </div>
 
           <section className={mobilePane === "notes" ? "flex min-h-0 flex-col bg-card" : "hidden min-h-0 flex-col bg-card md:flex"}>
-            <PomodoroBar topicTitle={activeTopic?.title ?? course.title} />
+            <PomodoroBar
+              topicTitle={activeTopic?.title ?? course.title}
+              activeSubtopicId={activeSubtopicId}
+              persistedCount={persistedSessionsCount}
+            />
 
             {activeTopic ? (
               <div className="flex flex-1 flex-col min-h-0">

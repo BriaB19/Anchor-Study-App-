@@ -1,5 +1,6 @@
 export type AccentTone = "cobalt" | "sage" | "amber" | "plum";
 export type DeadlineKind = "exam" | "assignment" | "lab" | "reading";
+export type AssignmentStatus = "todo" | "in_progress" | "completed";
 export type TopicFileType = "pdf" | "slides" | "notes" | "link" | "file";
 
 export interface Course {
@@ -8,6 +9,7 @@ export interface Course {
   title: string;
   instructor: string;
   accentTone: AccentTone;
+  canvasIcsUrl: string | null;
   createdAt: string;
 }
 
@@ -26,12 +28,14 @@ export interface Subtopic {
   topicId: string;
   title: string;
   isCompleted: boolean;
+  nextReviewAtUtc: string | null;
   sortOrder: number;
 }
 
 export interface TopicFile {
   id: string;
-  topicId: string;
+  topicId: string | null;
+  assignmentId: string | null;
   name: string;
   fileType: TopicFileType;
   storagePath: string | null;
@@ -47,8 +51,24 @@ export interface Deadline {
   title: string;
   kind: DeadlineKind;
   dueAt: string;
+  gradeWeight: number;
+  status: AssignmentStatus;
+  isExam: boolean;
+  externalUid: string | null;
+  previousDueAtUtc: string | null;
+  dueDateChangedAt: string | null;
   estimatedMinutes: number;
   isCompleted: boolean;
+}
+
+export interface PomodoroSession {
+  id: string;
+  subtopicId: string | null;
+  plannedMinutes: number;
+  actualMinutes: number;
+  microGoal: string;
+  completed: boolean;
+  createdAt: string;
 }
 
 export interface DailyTodo {
@@ -92,6 +112,7 @@ export interface StudyData {
   deadlines: Deadline[];
   dailyTodos: DailyTodo[];
   preflights: PreflightSubmission[];
+  pomodoroSessions: PomodoroSession[];
 }
 
 export interface RescueBlock {

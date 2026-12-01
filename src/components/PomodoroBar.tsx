@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { Pause, Play, RotateCcw, Timer } from "lucide-react";
 import { toast } from "sonner";
+import { useStudy } from "@/lib/study-store";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 
 type TimerPreset = "focus" | "short" | "long";
@@ -44,12 +46,24 @@ function playGentleChime() {
   }
 }
 
-export function PomodoroBar({ topicTitle }: { topicTitle: string }) {
+export function PomodoroBar({
+  topicTitle,
+  activeSubtopicId = null,
+  persistedCount = 0,
+}: {
+  topicTitle: string;
+  activeSubtopicId?: string | null;
+  persistedCount?: number;
+}) {
+  const { logPomodoroSession } = useStudy();
   const [preset, setPreset] = useState<TimerPreset>("focus");
   const [secondsLeft, setSecondsLeft] = useState<number>(PRESET_SECONDS.focus);
   const [running, setRunning] = useState(false);
-  const [completedSessions, setCompletedSessions] = useState(0);
+  const [microGoal, setMicroGoal] = useState("");
+  const [localDone, setLocalDone] = useState(0);
   const intervalRef = useRef<number | null>(null);
+  const goalRef = useRef(microGoal);
+  goalRef.current = microGoal;
 
   useEffect(() => {
     if (!running) {
@@ -65,7 +79,14 @@ export function PomodoroBar({ topicTitle }: { topicTitle: string }) {
           setRunning(false);
           playGentleChime();
           if (preset === "focus") {
-            setCompletedSessions((c) => c + 1);
+            setLocalDone((c) => c + 1);
+            void logPomodoroSession({
+              subtopicId: activeSubtopicId,
+              plannedMinutes: Math.round(PRESET_SECONDS.focus / 60),
+              actualMinutes: Math.round(PRESET_SECONDS.focus / 60),
+              microGoal: goalRef.current || topicTitle,
+              completed: true,
+            });
             toast.success("Focus block complete — take a 5-minute break.");
           } else {
             toast.info("Break finished — ready for your next focus block.");
@@ -81,7 +102,7 @@ export function PomodoroBar({ topicTitle }: { topicTitle: string }) {
         intervalRef.current = null;
       }
     };
-  }, [running, preset]);
+  }, [running, preset, activeSubtopicId, logPomodoroSession, topicTitle]);
 
   function selectPreset(next: TimerPreset) {
     setRunning(false);
@@ -95,6 +116,7 @@ export function PomodoroBar({ topicTitle }: { topicTitle: string }) {
   }
 
   const progressPct = Math.round(((PRESET_SECONDS[preset] - secondsLeft) / PRESET_SECONDS[preset]) * 100);
+  const totalDone = persistedCount + localDone;
 
   return (
     <div className="sticky top-0 z-10 border-b border-border/80 bg-card/95 backdrop-blur-xs">
@@ -129,12 +151,16 @@ export function PomodoroBar({ topicTitle }: { topicTitle: string }) {
         </div>
 
         <div className="flex items-center gap-2">
-          <span className="hidden max-w-[180px] truncate text-xs text-muted-foreground lg:inline">
-            {topicTitle}
-          </span>
-          {completedSessions > 0 && (
+          <Input
+            value={microGoal}
+            onChange={(e) => setMicroGoal(e.target.value)}
+            placeholder="Session micro-goal..."
+            aria-label="Pomodoro micro-goal"
+            className="hidden h-8 w-44 text-xs lg:block"
+          />
+          {totalDone > 0 && (
             <span className="rounded-full bg-success-soft px-2 py-0.5 font-mono text-[11px] font-medium text-success">
-              {completedSessions} done
+              {totalDone} done
             </span>
           )}
           <Button

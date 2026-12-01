@@ -14,9 +14,9 @@ export function createDemoStudyData(): StudyData {
 
   return {
     courses: [
-      { id: "c-bio", code: "BIO 204", title: "Cellular Neurobiology", instructor: "Dr. Hannah Lin", accentTone: "cobalt", createdAt: nowIso },
-      { id: "c-econ", code: "ECON 310", title: "Applied Econometrics", instructor: "Prof. Marcus Reid", accentTone: "sage", createdAt: nowIso },
-      { id: "c-hist", code: "HIST 218", title: "Modern European History", instructor: "Dr. Clara Novak", accentTone: "amber", createdAt: nowIso },
+      { id: "c-bio", code: "BIO 204", title: "Cellular Neurobiology", instructor: "Dr. Hannah Lin", accentTone: "cobalt", canvasIcsUrl: null, createdAt: nowIso },
+      { id: "c-econ", code: "ECON 310", title: "Applied Econometrics", instructor: "Prof. Marcus Reid", accentTone: "sage", canvasIcsUrl: null, createdAt: nowIso },
+      { id: "c-hist", code: "HIST 218", title: "Modern European History", instructor: "Dr. Clara Novak", accentTone: "amber", canvasIcsUrl: null, createdAt: nowIso },
     ],
     topics: [
       {
@@ -66,31 +66,31 @@ export function createDemoStudyData(): StudyData {
       },
     ],
     subtopics: [
-      { id: "s-1", topicId: "t-synapse", title: "SNARE complex & vesicle exocytosis", isCompleted: true, sortOrder: 0 },
-      { id: "s-2", topicId: "t-synapse", title: "AMPA vs. NMDA receptor gating", isCompleted: true, sortOrder: 1 },
-      { id: "s-3", topicId: "t-synapse", title: "Early vs. late LTP signaling", isCompleted: false, sortOrder: 2 },
-      { id: "s-4", topicId: "t-synapse", title: "Paired-pulse facilitation problem set", isCompleted: false, sortOrder: 3 },
-      { id: "s-5", topicId: "t-membrane", title: "Nernst & GHK numerical drills", isCompleted: true, sortOrder: 0 },
-      { id: "s-6", topicId: "t-membrane", title: "Myelination & saltatory conduction", isCompleted: false, sortOrder: 1 },
-      { id: "s-7", topicId: "t-ols", title: "First-stage F-statistic diagnostics", isCompleted: true, sortOrder: 0 },
-      { id: "s-8", topicId: "t-ols", title: "Exclusion restriction counterexamples", isCompleted: false, sortOrder: 1 },
-      { id: "s-9", topicId: "t-panel", title: "Two-way fixed effects assumptions", isCompleted: false, sortOrder: 0 },
-      { id: "s-10", topicId: "t-postwar", title: "Marshall Plan archival memo analysis", isCompleted: true, sortOrder: 0 },
-      { id: "s-11", topicId: "t-postwar", title: "Treaty of Rome historiography notes", isCompleted: false, sortOrder: 1 },
+      { id: "s-1", topicId: "t-synapse", title: "SNARE complex & vesicle exocytosis", isCompleted: true, nextReviewAtUtc: offsetHours(72), sortOrder: 0 },
+      { id: "s-2", topicId: "t-synapse", title: "AMPA vs. NMDA receptor gating", isCompleted: true, nextReviewAtUtc: offsetHours(96), sortOrder: 1 },
+      { id: "s-3", topicId: "t-synapse", title: "Early vs. late LTP signaling", isCompleted: false, nextReviewAtUtc: null, sortOrder: 2 },
+      { id: "s-4", topicId: "t-synapse", title: "Paired-pulse facilitation problem set", isCompleted: false, nextReviewAtUtc: null, sortOrder: 3 },
+      { id: "s-5", topicId: "t-membrane", title: "Nernst & GHK numerical drills", isCompleted: true, nextReviewAtUtc: offsetHours(48), sortOrder: 0 },
+      { id: "s-6", topicId: "t-membrane", title: "Myelination & saltatory conduction", isCompleted: false, nextReviewAtUtc: null, sortOrder: 1 },
+      { id: "s-7", topicId: "t-ols", title: "First-stage F-statistic diagnostics", isCompleted: true, nextReviewAtUtc: offsetHours(120), sortOrder: 0 },
+      { id: "s-8", topicId: "t-ols", title: "Exclusion restriction counterexamples", isCompleted: false, nextReviewAtUtc: null, sortOrder: 1 },
+      { id: "s-9", topicId: "t-panel", title: "Two-way fixed effects assumptions", isCompleted: false, nextReviewAtUtc: null, sortOrder: 0 },
+      { id: "s-10", topicId: "t-postwar", title: "Marshall Plan archival memo analysis", isCompleted: true, nextReviewAtUtc: offsetHours(72), sortOrder: 0 },
+      { id: "s-11", topicId: "t-postwar", title: "Treaty of Rome historiography notes", isCompleted: false, nextReviewAtUtc: null, sortOrder: 1 },
     ],
     topicFiles: [
-      { id: "f-1", topicId: "t-synapse", name: "Lecture_09_Synaptic_Plasticity.pdf", fileType: "pdf", storagePath: null, externalUrl: "https://ocw.mit.edu", fileSizeBytes: 2450000, createdAt: nowIso },
-      { id: "f-2", topicId: "t-synapse", name: "NMDA_LTP_Diagram_Pack.pdf", fileType: "slides", storagePath: null, externalUrl: "https://ocw.mit.edu", fileSizeBytes: 1180000, createdAt: nowIso },
-      { id: "f-3", topicId: "t-membrane", name: "Ion_Channel_Problem_Set_4.pdf", fileType: "pdf", storagePath: null, externalUrl: "https://ocw.mit.edu", fileSizeBytes: 840000, createdAt: nowIso },
-      { id: "f-4", topicId: "t-ols", name: "Stata_2SLS_DoFile_Guide.pdf", fileType: "notes", storagePath: null, externalUrl: "https://ocw.mit.edu", fileSizeBytes: 615000, createdAt: nowIso },
-      { id: "f-5", topicId: "t-postwar", name: "Schuman_Declaration_Primary_Source.pdf", fileType: "pdf", storagePath: null, externalUrl: "https://ocw.mit.edu", fileSizeBytes: 420000, createdAt: nowIso },
+      { id: "f-1", topicId: "t-synapse", assignmentId: null, name: "Lecture_09_Synaptic_Plasticity.pdf", fileType: "pdf", storagePath: null, externalUrl: "https://ocw.mit.edu", fileSizeBytes: 2450000, createdAt: nowIso },
+      { id: "f-2", topicId: "t-synapse", assignmentId: null, name: "NMDA_LTP_Diagram_Pack.pdf", fileType: "slides", storagePath: null, externalUrl: "https://ocw.mit.edu", fileSizeBytes: 1180000, createdAt: nowIso },
+      { id: "f-3", topicId: "t-membrane", assignmentId: null, name: "Ion_Channel_Problem_Set_4.pdf", fileType: "pdf", storagePath: null, externalUrl: "https://ocw.mit.edu", fileSizeBytes: 840000, createdAt: nowIso },
+      { id: "f-4", topicId: "t-ols", assignmentId: null, name: "Stata_2SLS_DoFile_Guide.pdf", fileType: "notes", storagePath: null, externalUrl: "https://ocw.mit.edu", fileSizeBytes: 615000, createdAt: nowIso },
+      { id: "f-5", topicId: "t-postwar", assignmentId: "d-1", name: "Schuman_Declaration_Primary_Source.pdf", fileType: "pdf", storagePath: null, externalUrl: "https://ocw.mit.edu", fileSizeBytes: 420000, createdAt: nowIso },
     ],
     deadlines: [
-      { id: "d-1", courseId: "c-hist", topicId: "t-postwar", title: "Primary Source Essay: Marshall Plan", kind: "assignment", dueAt: offsetHours(16), estimatedMinutes: 90, isCompleted: false },
-      { id: "d-2", courseId: "c-bio", topicId: "t-synapse", title: "Midterm Exam 2: Synapses & Channels", kind: "exam", dueAt: offsetHours(52), estimatedMinutes: 150, isCompleted: false },
-      { id: "d-3", courseId: "c-econ", topicId: "t-ols", title: "Problem Set 5: Instrumental Variables", kind: "assignment", dueAt: offsetHours(108), estimatedMinutes: 75, isCompleted: false },
-      { id: "d-4", courseId: "c-bio", topicId: "t-membrane", title: "Patch-Clamp Lab Summary", kind: "lab", dueAt: offsetHours(168), estimatedMinutes: 45, isCompleted: false },
-      { id: "d-5", courseId: "c-econ", topicId: "t-panel", title: "Pre-Lecture Panel Data Reading", kind: "reading", dueAt: offsetHours(-8), estimatedMinutes: 30, isCompleted: true },
+      { id: "d-1", courseId: "c-hist", topicId: "t-postwar", title: "Primary Source Essay: Marshall Plan", kind: "assignment", dueAt: offsetHours(16), gradeWeight: 20, status: "in_progress", isExam: false, externalUid: null, previousDueAtUtc: null, dueDateChangedAt: null, estimatedMinutes: 90, isCompleted: false },
+      { id: "d-2", courseId: "c-bio", topicId: "t-synapse", title: "Midterm Exam 2: Synapses & Channels", kind: "exam", dueAt: offsetHours(52), gradeWeight: 25, status: "todo", isExam: true, externalUid: null, previousDueAtUtc: null, dueDateChangedAt: null, estimatedMinutes: 150, isCompleted: false },
+      { id: "d-3", courseId: "c-econ", topicId: "t-ols", title: "Problem Set 5: Instrumental Variables", kind: "assignment", dueAt: offsetHours(108), gradeWeight: 10, status: "todo", isExam: false, externalUid: null, previousDueAtUtc: null, dueDateChangedAt: null, estimatedMinutes: 75, isCompleted: false },
+      { id: "d-4", courseId: "c-bio", topicId: "t-membrane", title: "Patch-Clamp Lab Summary", kind: "lab", dueAt: offsetHours(168), gradeWeight: 10, status: "todo", isExam: false, externalUid: null, previousDueAtUtc: null, dueDateChangedAt: null, estimatedMinutes: 45, isCompleted: false },
+      { id: "d-5", courseId: "c-econ", topicId: "t-panel", title: "Pre-Lecture Panel Data Reading", kind: "reading", dueAt: offsetHours(-8), gradeWeight: 5, status: "completed", isExam: false, externalUid: null, previousDueAtUtc: null, dueDateChangedAt: null, estimatedMinutes: 30, isCompleted: true },
     ],
     dailyTodos: [
       { id: "td-1", courseId: "c-hist", title: "Verify Chicago citations in Marshall Plan essay", estimatedMinutes: 25, isCompleted: false, scheduledDate: today, isRescued: false },
@@ -120,6 +120,9 @@ export function createDemoStudyData(): StudyData {
         ],
         updatedAt: nowIso,
       },
+    ],
+    pomodoroSessions: [
+      { id: "ps-1", subtopicId: "s-2", plannedMinutes: 25, actualMinutes: 25, microGoal: "Compare AMPA vs NMDA kinetics", completed: true, createdAt: offsetHours(-5) },
     ],
   };
 }
