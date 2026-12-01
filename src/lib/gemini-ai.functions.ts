@@ -1,70 +1,98 @@
 import { createServerFn } from "@tanstack/react-start";
+import {
+  GatewayError,
+  PaymentRequiredError,
+  PermissionDeniedError,
+  RateLimitError,
+  streamChatCompletion,
+  type GeminiChatMessage,
+} from "@lovable.dev/ai-gateway";
 import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import type { ActiveRecallQuestion, ExtractedSyllabusItem, RubricAuditItem } from "./study-types";
 
-const GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/models";
-const MODEL_FLASH = "gemini-2.5-flash";
-const MODEL_FLASH_LITE = "gemini-2.5-flash-lite";
+const MODEL_FLASH = "google/gemini-3.8-flash" as const;
+const MODEL_FLASH_LITE = "google/gemini-3.1-flash-lite" as const;
 const MAX_BASE64_LENGTH = 10_500_000; // ~7.5 MB binary PDF
 
-type GeminiPart =
-  | { text: string }
-  | { inline_data: { mime_type: string; data: string } };
+type GatewayModelId = typeof MODEL_FLASH | typeof MODEL_FLASH_LITE;
+type UserContentItem = Extract<
+  Exclude<Extract<GeminiChatMessage, { role: "user" }>["content"], string>[number],
+  { type: "text" } | { type: "file" }
+>;
 
-interface GeminiApiResponse {
-  candidates?: Array<{
-    content?: {
-      parts?: Array<{ text?: string }>;
-    };
-  }>;
-  error?: { message?: string };
-}
-
-async function callGeminiJson(params: {
-  apiKey: string;
-  model: string;
+async function streamGatewayJson(params: {
+  model: GatewayModelId;
   systemInstruction: string;
-  parts: GeminiPart[];
+  userContent: UserContentItem[];
+  schemaName: string;
   responseSchema: Record<string, unknown>;
 }): Promise<unknown> {
-  const res = await fetch(`${GEMINI_BASE}/${params.model}:generateContent`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "x-goog-api-key": params.apiKey,
+  const messages: GeminiChatMessage[] = [
+    { role: "system", content: params.systemInstruction },
+    { role: "user", content: params.userContent },
+  ];
+  const responseFormat = {
+    type: "json_schema" as const,
+    json_schema: {
+      name: params.schemaName,
+      strict: true,
+      schema: params.responseSchema,
     },
-    body: JSON.stringify({
-      system_instruction: { parts: [{ text: params.systemInstruction }] },
-      contents: [{ role: "user", parts: params.parts }],
-      generationConfig: {
-        responseMimeType: "application/json",
-        responseSchema: params.responseSchema,
-        temperature: 0.25,
-      },
-    }),
-  });
+  };
 
-  const json = (await res.json().catch(() => null)) as GeminiApiResponse | null;
-  if (!res.ok) {
-    console.error("Gemini API error:", res.status, json?.error?.message ?? "unknown");
-    throw new Error(
-      res.status === 401 || res.status === 403
-        ? "Gemini API rejected your GEMINI_API_KEY. Please verify the key in Project Settings → Secrets."
-        : res.status === 429
-          ? "Gemini API rate limit reached. Wait a moment and try again."
-          : "Gemini AI request failed. Please try again.",
-    );
+  const stream =
+    params.model === MODEL_FLASH
+      ? await streamChatCompletion({
+          model: MODEL_FLASH,
+          messages,
+          response_format: responseFormat,
+          temperature: 0.25,
+        })
+      : await streamChatCompletion({
+          model: MODEL_FLASH_LITE,
+          messages,
+          response_format: responseFormat,
+          temperature: 0.25,
+        });
+
+  let collected = "";
+  for await (const event of stream) {
+    if ("choices" in event) {
+      const delta = event.choices[0]?.delta;
+      if (delta && typeof delta.content === "string") {
+        collected += delta.content;
+      }
+    }
   }
 
-  const rawText = json?.candidates?.[0]?.content?.parts?.[0]?.text ?? "";
-  if (!rawText.trim()) {
-    throw new Error("Gemini returned an empty response.");
+  const trimmed = collected.trim();
+  if (!trimmed) {
+    throw new Error("AI returned an empty response.");
   }
-  return JSON.parse(rawText);
+  const fenced = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+  return JSON.parse(fenced?.[1] ?? trimmed);
 }
 
-// 1. AI Active Recall Generator (gemini-2.5-flash-lite)
+function formatGatewayError(err: unknown, fallback: string): string {
+  if (err instanceof PaymentRequiredError) {
+    return "Workspace AI credits are exhausted. Add credits to continue using AI features.";
+  }
+  if (err instanceof RateLimitError) {
+    return "AI rate limit reached. Wait a moment and try again.";
+  }
+  if (err instanceof PermissionDeniedError) {
+    return "AI model access is restricted for this workspace.";
+  }
+  if (err instanceof GatewayError) {
+    console.error("AI Gateway error:", err.code, err.httpStatus, err.ids);
+    return fallback;
+  }
+  console.error("AI server error:", err);
+  return err instanceof Error ? err.message : fallback;
+}
+
+// 1. AI Active Recall Generator (google/gemini-3.1-flash-lite)
 const activeRecallInputSchema = z.object({
   courseTitle: z.string().max(200),
   topicTitle: z.string().max(200),
@@ -87,7 +115,6 @@ const recallOutputSchema = z.object({
 
 export interface ActiveRecallResponse {
   ok: boolean;
-  missingKey?: boolean;
   error?: string;
   model: string;
   questions: ActiveRecallQuestion[];
@@ -97,46 +124,38 @@ export const generateActiveRecallQuizFn = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((input: unknown) => activeRecallInputSchema.parse(input))
   .handler(async ({ data }): Promise<ActiveRecallResponse> => {
-    const apiKey = process.env["GEMINI_API_KEY"];
-    if (!apiKey) {
-      return {
-        ok: false,
-        missingKey: true,
-        error: "Add your GEMINI_API_KEY secret to generate AI comprehension questions.",
-        model: MODEL_FLASH_LITE,
-        questions: [],
-      };
-    }
-
     try {
       const notesContent = data.notesMarkdown.trim()
         ? data.notesMarkdown.slice(0, 24_000)
         : "(The student has not written detailed notes yet — test core university-level comprehension of this subtopic.)";
 
-      const raw = await callGeminiJson({
-        apiKey,
+      const raw = await streamGatewayJson({
         model: MODEL_FLASH_LITE,
+        schemaName: "active_recall_quiz",
         systemInstruction:
           "You are a concise university study coach creating active recall checks. Generate exactly 3 multiple-choice comprehension questions grounded in the student's linked notes and focused on the target subtopic. Each question must have 4 plausible options, exactly 1 correct option index (0-3), and a 1-sentence explanation referencing the concept.",
-        parts: [
+        userContent: [
           {
+            type: "text",
             text: `Course: ${data.courseTitle}\nExam Topic: ${data.topicTitle}\nTarget Subtopic: ${data.subtopicTitle}\n\nLinked Study Notes:\n${notesContent}`,
           },
         ],
         responseSchema: {
-          type: "OBJECT",
+          type: "object",
+          additionalProperties: false,
           properties: {
             questions: {
-              type: "ARRAY",
+              type: "array",
               minItems: 3,
               maxItems: 3,
               items: {
-                type: "OBJECT",
+                type: "object",
+                additionalProperties: false,
                 properties: {
-                  question: { type: "STRING" },
-                  options: { type: "ARRAY", items: { type: "STRING" }, minItems: 4, maxItems: 4 },
-                  correctIndex: { type: "INTEGER" },
-                  explanation: { type: "STRING" },
+                  question: { type: "string" },
+                  options: { type: "array", items: { type: "string" }, minItems: 4, maxItems: 4 },
+                  correctIndex: { type: "integer" },
+                  explanation: { type: "string" },
                 },
                 required: ["question", "options", "correctIndex", "explanation"],
               },
@@ -161,14 +180,14 @@ export const generateActiveRecallQuizFn = createServerFn({ method: "POST" })
     } catch (err) {
       return {
         ok: false,
-        error: err instanceof Error ? err.message : "Could not generate active recall questions.",
+        error: formatGatewayError(err, "Could not generate active recall questions."),
         model: MODEL_FLASH_LITE,
         questions: [],
       };
     }
   });
 
-// 2. Syllabus-to-Schedule Uploader (gemini-2.5-flash)
+// 2. Syllabus-to-Schedule Uploader (google/gemini-3.8-flash)
 const syllabusInputSchema = z.object({
   courseName: z.string().max(200),
   syllabusText: z.string().max(60_000).optional(),
@@ -191,7 +210,6 @@ const syllabusOutputSchema = z.object({
 
 export interface SyllabusExtractResponse {
   ok: boolean;
-  missingKey?: boolean;
   error?: string;
   model: string;
   items: ExtractedSyllabusItem[];
@@ -201,17 +219,6 @@ export const extractSyllabusScheduleFn = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((input: unknown) => syllabusInputSchema.parse(input))
   .handler(async ({ data }): Promise<SyllabusExtractResponse> => {
-    const apiKey = process.env["GEMINI_API_KEY"];
-    if (!apiKey) {
-      return {
-        ok: false,
-        missingKey: true,
-        error: "Add your GEMINI_API_KEY secret to extract schedules from syllabi with Gemini.",
-        model: MODEL_FLASH,
-        items: [],
-      };
-    }
-
     if (!data.pdfBase64 && !data.syllabusText?.trim()) {
       return {
         ok: false,
@@ -222,37 +229,49 @@ export const extractSyllabusScheduleFn = createServerFn({ method: "POST" })
     }
 
     try {
-      const parts: GeminiPart[] = [
+      const userContent: UserContentItem[] = [
         {
+          type: "text",
           text: `Course: ${data.courseName}\nToday's date (UTC): ${data.referenceIsoDate}\nExtract every graded assignment, paper, lab, project, quiz, midterm, and final exam from this syllabus. Return ISO-8601 UTC timestamps for dueDateIso (if no year is given, infer the upcoming academic date relative to today; if no time is given, use 23:59:00Z). Set isExam=true for exams, midterms, finals, and major tests. Set gradeWeight to the percentage weight (0-100, or 0 if not listed).`,
         },
       ];
       if (data.pdfBase64) {
-        parts.push({ inline_data: { mime_type: "application/pdf", data: data.pdfBase64 } });
+        userContent.push({
+          type: "file",
+          file: {
+            filename: data.fileName ?? "syllabus.pdf",
+            file_data: `data:application/pdf;base64,${data.pdfBase64}`,
+          },
+        });
       }
       if (data.syllabusText?.trim()) {
-        parts.push({ text: `Syllabus text (${data.fileName ?? "pasted"}):\n${data.syllabusText.slice(0, 50_000)}` });
+        userContent.push({
+          type: "text",
+          text: `Syllabus text (${data.fileName ?? "pasted"}):\n${data.syllabusText.slice(0, 50_000)}`,
+        });
       }
 
-      const raw = await callGeminiJson({
-        apiKey,
+      const raw = await streamGatewayJson({
         model: MODEL_FLASH,
+        schemaName: "syllabus_schedule",
         systemInstruction:
           "You extract structured academic schedules from university syllabi. Return clean, accurate assignment and exam titles, UTC ISO-8601 due dates, percentage grade weights, exam flags, and realistic study/work time estimates in minutes.",
-        parts,
+        userContent,
         responseSchema: {
-          type: "OBJECT",
+          type: "object",
+          additionalProperties: false,
           properties: {
             items: {
-              type: "ARRAY",
+              type: "array",
               items: {
-                type: "OBJECT",
+                type: "object",
+                additionalProperties: false,
                 properties: {
-                  title: { type: "STRING" },
-                  dueDateIso: { type: "STRING" },
-                  gradeWeight: { type: "NUMBER" },
-                  isExam: { type: "BOOLEAN" },
-                  estimatedMinutes: { type: "INTEGER" },
+                  title: { type: "string" },
+                  dueDateIso: { type: "string" },
+                  gradeWeight: { type: "number" },
+                  isExam: { type: "boolean" },
+                  estimatedMinutes: { type: "integer" },
                 },
                 required: ["title", "dueDateIso", "gradeWeight", "isExam", "estimatedMinutes"],
               },
@@ -285,14 +304,14 @@ export const extractSyllabusScheduleFn = createServerFn({ method: "POST" })
     } catch (err) {
       return {
         ok: false,
-        error: err instanceof Error ? err.message : "Could not extract schedule from syllabus.",
+        error: formatGatewayError(err, "Could not extract schedule from syllabus."),
         model: MODEL_FLASH,
         items: [],
       };
     }
   });
 
-// 3. Pre-Flight Rubric Checker (gemini-2.5-flash)
+// 3. Pre-Flight Rubric Checker (google/gemini-3.8-flash)
 const rubricCheckInputSchema = z.object({
   assignmentTitle: z.string().max(200),
   draftText: z.string().max(60_000).optional(),
@@ -315,7 +334,6 @@ const rubricCheckOutputSchema = z.object({
 
 export interface PreflightRubricCheckResponse {
   ok: boolean;
-  missingKey?: boolean;
   error?: string;
   model: string;
   summary: string;
@@ -326,18 +344,6 @@ export const checkPreflightRubricFn = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((input: unknown) => rubricCheckInputSchema.parse(input))
   .handler(async ({ data }): Promise<PreflightRubricCheckResponse> => {
-    const apiKey = process.env["GEMINI_API_KEY"];
-    if (!apiKey) {
-      return {
-        ok: false,
-        missingKey: true,
-        error: "Add your GEMINI_API_KEY secret to run AI Pre-Flight rubric checks.",
-        model: MODEL_FLASH,
-        summary: "",
-        items: [],
-      };
-    }
-
     const hasDraft = Boolean(data.draftPdfBase64 || data.draftText?.trim());
     const hasRubric = Boolean(data.rubricPdfBase64 || data.rubricText?.trim());
     if (!hasDraft || !hasRubric) {
@@ -351,45 +357,60 @@ export const checkPreflightRubricFn = createServerFn({ method: "POST" })
     }
 
     try {
-      const parts: GeminiPart[] = [
+      const userContent: UserContentItem[] = [
         {
+          type: "text",
           text: `Assignment: ${data.assignmentTitle || "Untitled Assignment"}\nCompare the student's draft against EVERY criterion in the grading rubric. Mark each criterion as "met", "partial", or "missing", and give concrete, specific feedback explaining what is missing or how to tighten it before submission.`,
         },
       ];
       if (data.rubricPdfBase64) {
-        parts.push({ text: "Grading Rubric PDF attached:" });
-        parts.push({ inline_data: { mime_type: "application/pdf", data: data.rubricPdfBase64 } });
+        userContent.push({ type: "text", text: "Grading Rubric PDF attached:" });
+        userContent.push({
+          type: "file",
+          file: {
+            filename: "grading-rubric.pdf",
+            file_data: `data:application/pdf;base64,${data.rubricPdfBase64}`,
+          },
+        });
       }
       if (data.rubricText?.trim()) {
-        parts.push({ text: `Grading Rubric:\n${data.rubricText.slice(0, 25_000)}` });
+        userContent.push({ type: "text", text: `Grading Rubric:\n${data.rubricText.slice(0, 25_000)}` });
       }
       if (data.draftPdfBase64) {
-        parts.push({ text: "Student Assignment Draft PDF attached:" });
-        parts.push({ inline_data: { mime_type: "application/pdf", data: data.draftPdfBase64 } });
+        userContent.push({ type: "text", text: "Student Assignment Draft PDF attached:" });
+        userContent.push({
+          type: "file",
+          file: {
+            filename: "assignment-draft.pdf",
+            file_data: `data:application/pdf;base64,${data.draftPdfBase64}`,
+          },
+        });
       }
       if (data.draftText?.trim()) {
-        parts.push({ text: `Student Assignment Draft:\n${data.draftText.slice(0, 50_000)}` });
+        userContent.push({ type: "text", text: `Student Assignment Draft:\n${data.draftText.slice(0, 50_000)}` });
       }
 
-      const raw = await callGeminiJson({
-        apiKey,
+      const raw = await streamGatewayJson({
         model: MODEL_FLASH,
+        schemaName: "preflight_rubric_audit",
         systemInstruction:
           "You are a strict, constructive academic grading rubric auditor. Identify every rubric criterion, evaluate the student draft honestly against it, and spotlight missing requirements clearly so the student can fix gaps before submitting.",
-        parts,
+        userContent,
         responseSchema: {
-          type: "OBJECT",
+          type: "object",
+          additionalProperties: false,
           properties: {
-            summary: { type: "STRING" },
+            summary: { type: "string" },
             items: {
-              type: "ARRAY",
+              type: "array",
               items: {
-                type: "OBJECT",
+                type: "object",
+                additionalProperties: false,
                 properties: {
-                  criterion: { type: "STRING" },
-                  weight: { type: "STRING" },
-                  status: { type: "STRING", enum: ["met", "partial", "missing"] },
-                  feedback: { type: "STRING" },
+                  criterion: { type: "string" },
+                  weight: { type: "string" },
+                  status: { type: "string", enum: ["met", "partial", "missing"] },
+                  feedback: { type: "string" },
                 },
                 required: ["criterion", "weight", "status", "feedback"],
               },
@@ -415,7 +436,7 @@ export const checkPreflightRubricFn = createServerFn({ method: "POST" })
     } catch (err) {
       return {
         ok: false,
-        error: err instanceof Error ? err.message : "Could not complete Pre-Flight rubric check.",
+        error: formatGatewayError(err, "Could not complete Pre-Flight rubric check."),
         model: MODEL_FLASH,
         summary: "",
         items: [],

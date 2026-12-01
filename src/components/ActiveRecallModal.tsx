@@ -78,7 +78,7 @@ export function ActiveRecallModal({
         setQuestions([]);
       } else {
         setQuestions(res.questions);
-        setSourceLabel(`Gemini (${res.model})`);
+        setSourceLabel(`Lovable AI · ${res.model.replace(/^google\//, "")}`);
       }
     } catch {
       setError("Could not reach the AI quiz generator. Try again in a moment.");

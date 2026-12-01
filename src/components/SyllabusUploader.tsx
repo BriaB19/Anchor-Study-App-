@@ -127,7 +127,7 @@ export function SyllabusUploader({ courses }: { courses: Course[] }) {
         return;
       }
       setExtracted(res.items);
-      setSourceLabel(`Gemini (${res.model})`);
+      setSourceLabel(`Lovable AI · ${res.model.replace(/^google\//, "")}`);
       toast.success(`Extracted ${res.items.length} items from syllabus.`);
     } catch {
       setError("Could not reach the syllabus extractor. Please try again.");
@@ -226,7 +226,7 @@ export function SyllabusUploader({ courses }: { courses: Course[] }) {
           {fileName && (
             <p className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-2.5 py-1 text-xs font-medium text-accent-foreground">
               <FileCheck2 className="size-3.5" />
-              {fileName} {pdfBase64 ? "(PDF ready for Gemini)" : ""}
+              {fileName} {pdfBase64 ? "(PDF ready for AI extraction)" : ""}
             </p>
           )}
 

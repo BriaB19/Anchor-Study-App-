@@ -263,7 +263,7 @@ function PreflightPage() {
       }
       setAuditResult({
         summary: res.summary,
-        sourceLabel: `Gemini (${res.model})`,
+        sourceLabel: `Lovable AI · ${res.model.replace(/^google\//, "")}`,
         items: res.items,
       });
       if (res.items.length > 0) {
