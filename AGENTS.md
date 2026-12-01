@@ -28,3 +28,9 @@ use the editor.
   own key and store it in Secrets.
 - **Secrets.** Lovable manages them. Do not put secret values in the repo.
 <!-- LOVABLE:END -->
+
+## AnchorStudy Architecture
+
+- Keep `StudyProvider` (`src/lib/study-store.tsx`) as the single state and persistence layer supporting both authenticated Lovable Cloud storage and session-scoped Demo Mode so routes remain unified without duplicating data logic.
+- Keep pure domain logic (urgency sorting, Rescue My Week triage, rubric parsing, and safe Markdown rendering) in `src/lib/study-logic.ts` so UI routes stay lean and business rules remain directly testable with Vitest.
+- Store user-uploaded study files, drafts, and grading rubrics in the private `study-files` bucket under `${user.id}/...` paths with owner-only RLS policies on `storage.objects` and all `public` tables.

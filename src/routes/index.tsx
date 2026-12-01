@@ -1,23 +1,45 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { useEffect } from "react";
+import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { AuthGate } from "@/components/AuthGate";
+import { useStudy } from "@/lib/study-store";
 
-// The home route ships no og:image, so serve-time hosting can inject the
-// project's social preview (explicit og:image or latest screenshot).
 export const Route = createFileRoute("/")({
+  head: () => ({
+    meta: [
+      { title: "AnchorStudy — Sign In or Try Demo Mode" },
+      {
+        name: "description",
+        content: "Sign in to AnchorStudy or launch one-click Demo Mode pre-loaded with sample courses, exam topics, and study notes.",
+      },
+      { property: "og:title", content: "AnchorStudy — Sign In or Try Demo Mode" },
+      {
+        property: "og:description",
+        content: "One calm desk for every exam, draft, and deadline. Launch Demo Mode with zero sign-up.",
+      },
+      { property: "og:type", content: "website" },
+      { name: "twitter:card", content: "summary" },
+    ],
+  }),
   component: Index,
 });
 
-// IMPORTANT: Replace this placeholder. See ./README.md for routing conventions.
 function Index() {
-  return (
-    <div
-      className="flex min-h-screen items-center justify-center"
-      style={{ backgroundColor: "#fcfbf8" }}
-    >
-      <img
-        data-lovable-blank-page-placeholder="REMOVE_THIS"
-        src="https://cdn.gpteng.co/blank-app-v1.svg"
-        alt="Your app will live here!"
-      />
-    </div>
-  );
+  const { mode } = useStudy();
+  const navigate = useNavigate();
+
+  useEffect(() => {
+    if (mode === "auth" || mode === "demo") {
+      void navigate({ to: "/dashboard", replace: true });
+    }
+  }, [mode, navigate]);
+
+  if (mode === "loading") {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-background text-sm text-muted-foreground">
+        Preparing your study desk...
+      </div>
+    );
+  }
+
+  return <AuthGate />;
 }
