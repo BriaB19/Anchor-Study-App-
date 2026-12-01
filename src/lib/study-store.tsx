@@ -40,6 +40,7 @@ interface StudyContextValue {
   user: User | null;
   data: StudyData;
   loadingData: boolean;
+  dataReady: boolean;
   enterDemoMode: () => void;
   exitDemoMode: () => void;
   signOut: () => Promise<void>;
@@ -108,6 +109,7 @@ export function StudyProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [data, setData] = useState<StudyData>(EMPTY_DATA);
   const [loadingData, setLoadingData] = useState(false);
+  const [dataReady, setDataReady] = useState(false);
 
   const persistDemo = useCallback((next: StudyData) => {
     setData(next);
@@ -120,6 +122,7 @@ export function StudyProvider({ children }: { children: ReactNode }) {
 
   const loadCloudData = useCallback(async () => {
     setLoadingData(true);
+    setDataReady(false);
     try {
       const [coursesRes, topicsRes, subsRes, filesRes, deadlinesRes, todosRes, preflightsRes] =
         await Promise.all([
@@ -209,6 +212,7 @@ export function StudyProvider({ children }: { children: ReactNode }) {
       toast.error("Could not load your study workspace.");
     } finally {
       setLoadingData(false);
+      setDataReady(true);
     }
   }, []);
 
@@ -237,8 +241,10 @@ export function StudyProvider({ children }: { children: ReactNode }) {
         } else {
           persistDemo(createDemoStudyData());
         }
+        setDataReady(true);
       } else {
         setMode("signed-out");
+        setDataReady(true);
       }
     }
     void init();
@@ -271,6 +277,7 @@ export function StudyProvider({ children }: { children: ReactNode }) {
     const fresh = createDemoStudyData();
     persistDemo(fresh);
     setMode("demo");
+    setDataReady(true);
   }, [persistDemo]);
 
   const exitDemoMode = useCallback(() => {
@@ -935,6 +942,7 @@ export function StudyProvider({ children }: { children: ReactNode }) {
       user,
       data,
       loadingData,
+      dataReady,
       enterDemoMode,
       exitDemoMode,
       signOut,
@@ -958,7 +966,7 @@ export function StudyProvider({ children }: { children: ReactNode }) {
       uploadPreflightFile,
     }),
     [
-      mode, user, data, loadingData, enterDemoMode, exitDemoMode, signOut,
+      mode, user, data, loadingData, dataReady, enterDemoMode, exitDemoMode, signOut,
       addCourse, addTopic, updateTopicNotes, addSubtopic, toggleSubtopic, deleteSubtopic,
       addTopicFile, deleteTopicFile, openTopicFile, addDeadline, toggleDeadline, deleteDeadline,
       addDailyTodo, addBulkTodos, toggleDailyTodo, deleteDailyTodo, upsertPreflight, uploadPreflightFile,

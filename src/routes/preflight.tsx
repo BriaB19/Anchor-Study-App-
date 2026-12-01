@@ -50,7 +50,7 @@ export const Route = createFileRoute("/preflight")({
 
 function PreflightPage() {
   const { deadline: deadlineParam } = Route.useSearch();
-  const { mode, data, upsertPreflight, uploadPreflightFile } = useStudy();
+  const { mode, data, dataReady, upsertPreflight, uploadPreflightFile } = useStudy();
 
   const [selectedId, setSelectedId] = useState<string>("new");
   const [mobileTab, setMobileTab] = useState<"uploads" | "checklist">("uploads");
@@ -72,7 +72,7 @@ function PreflightPage() {
 
   useEffect(() => {
     if (hydratedRef.current) return;
-    if (mode !== "auth" && mode !== "demo") return;
+    if (!dataReady || (mode !== "auth" && mode !== "demo")) return;
     hydratedRef.current = true;
 
     const byDeadline = deadlineParam
@@ -101,7 +101,7 @@ function PreflightPage() {
         setCourseId(dl.courseId);
       }
     }
-  }, [mode, deadlineParam, data.preflights, data.deadlines]);
+  }, [mode, dataReady, deadlineParam, data.preflights, data.deadlines]);
 
   const checkedCount = checklist.filter((c) => c.checked).length;
   const readinessPct = checklist.length > 0 ? Math.round((checkedCount / checklist.length) * 100) : 0;
